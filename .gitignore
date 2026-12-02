@@ -1,0 +1,43 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# ---- 运行产物（不入库）----
+logs/
+runs/
+*.log
+press_curve_*.png
+
+# ---- 模型权重与数据集 ----
+weights/
+data/
+datasets/
+*.pt
+*.pth
+*.onnx
+*.hbm
+*.engine
+
+# ---- 厂商手册等有版权的参考资料（本地保留，不公开入库）----
+docs/过程留痕/reference/
+
+# ---- 本机私有配置 ----
+config.local.json
+zero.local.json
+
+# ---- 密钥与凭据 ----
+.env
+.env.*
+*.key
+*.pem
+*credentials*
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,5 @@
+# 运行期第三方依赖（Python 3.11）
+python-can>=4.3,<5          # EL05 电机走 PCAN-USB（PEAK 驱动），CAN 位驱动
+# 说明：PCANBasic.dll 由 PEAK-System 驱动提供；
+# 夹爪（Z-ERG-20C，RS485/Modbus-RTU）与 EL05 CAN 封装库来自两个独立厂商工程，
+# 通过 config.json 的 paths 注入 sys.path，本仓库不收录其源码。
