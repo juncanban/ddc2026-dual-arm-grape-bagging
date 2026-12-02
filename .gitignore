@@ -11,6 +11,7 @@ logs/
 runs/
 *.log
 press_curve_*.png
+!docs/过程留痕/images/press_curve_*.png
 
 # ---- 模型权重与数据集 ----
 weights/
