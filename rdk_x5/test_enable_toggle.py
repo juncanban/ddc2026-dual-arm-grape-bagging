@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-PIPER-X 使能/失能单独测试（回车 = OK 键，按一次翻转一次）
+PIPER-X 使能/失能/回零/单轴 5° 测试 —— RDK X5 迁移版（Ubuntu 22.04 + SocketCAN）
 
 交互方式：
   回车（Enter/OK）→ 未使能则上使能，已使能则下使能（每次按只翻转一次）
@@ -17,11 +17,14 @@ PIPER-X 使能/失能单独测试（回车 = OK 键，按一次翻转一次）
   下使能 : 循环 DisablePiper() 直到 6 个关节 driver_enable_status 全部为 False
   每次翻转后打印 GetArmEnableStatus() 各关节使能位与 GetArmStatus() 状态帧
 
-运行示例（PowerShell，Windows 默认 interface=agx_cando channel="0"）：
-  python test_enable_toggle.py
-  python test_enable_toggle.py --channel 0
+运行示例（RDK X5 板端，工作目录 ~/piper_test/）：
+  ./rdk_x5/deploy.sh all                                    # 一键：装依赖+激活CAN+自检+启动
+  python3 rdk_x5/test_enable_toggle.py --channel can0
+  python3 rdk_x5/test_enable_toggle.py --channel can_piper   # 用 can_activate.sh 固定接口名后
 
 前置条件（同 test_arm_comm.py）：
+  - CAN 已激活为 1 Mbps 经典 CAN（禁止 fd on），两端 120Ω 终端电阻：
+      ./rdk_x5/deploy.sh can  或  sudo ip link set can0 up type can bitrate 1000000
   - 完全退出松灵上位机（USB-CAN 设备同一时刻只能被一个程序占用）
   - 机械臂 24V 供电、状态灯绿色闪烁、处于 CAN 模式 / 从臂模式
     （注意：主臂模式下无法使能）
@@ -33,6 +36,7 @@ PIPER-X 使能/失能单独测试（回车 = OK 键，按一次翻转一次）
 """
 import argparse
 import platform
+import signal
 import struct
 import sys
 import time
@@ -55,6 +59,25 @@ JOINT_LIMITS_DEG = (
 MOVE_TIMEOUT_S = 15.0            # 单段 MOVE J 到位等待上限
 
 
+class _ExitRequest(Exception):
+    """收到 SIGTERM/SIGHUP 时抛出，让 main() 的 finally 执行自动失能。"""
+
+
+def _on_signal(signum, frame):
+    raise _ExitRequest(f"signal {signum}")
+
+
+def _install_signal_handlers():
+    # SSH 断连(SIGHUP)/systemd 停止(SIGTERM)也必须走失能链，不能让机械臂保持带电
+    for name in ("SIGHUP", "SIGTERM"):
+        num = getattr(signal, name, None)
+        if num is not None:
+            try:
+                signal.signal(num, _on_signal)
+            except (ValueError, OSError):
+                pass
+
+
 def _fix_console() -> None:
     try:
         if sys.stdout.encoding and sys.stdout.encoding.lower().replace("-", "") != "utf8":
@@ -64,13 +87,7 @@ def _fix_console() -> None:
 
 
 def _default_iface():
-    s = platform.system()
-    if s == "Windows":
-        return "agx_cando", "0"
-    if s == "Linux":
-        return "socketcan", "can0"
-    if s == "Darwin":
-        return "slcan", "/dev/ttyACM0"
+    # RDK X5: Ubuntu 22.04 原生 SocketCAN；接口名可用 --channel 覆盖
     return "socketcan", "can0"
 
 
@@ -80,10 +97,10 @@ def parse_args() -> argparse.Namespace:
         description="PIPER-X 使能/失能翻转测试（回车 = OK，按一次翻转一次）",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p.add_argument("--interface", default=iface, help="python-can 接口名")
-    p.add_argument("--channel", default=channel, help="CAN 通道 / 设备索引")
-    p.add_argument("--bitrate", type=int, default=BITRATE_DEFAULT, help="CAN 波特率")
-    p.add_argument("--sdk-dir", default="", help="piper_sdk 源码根目录（留空则自动在本目录查找）")
+    p.add_argument("--interface", default=iface, help="python-can 接口名（RDK X5 固定 socketcan）")
+    p.add_argument("--channel", default=channel, help="SocketCAN 接口名（can0 / can_piper）")
+    p.add_argument("--bitrate", type=int, default=BITRATE_DEFAULT, help="CAN 波特率（实际由 ip link 设置）")
+    p.add_argument("--sdk-dir", default="", help="piper_sdk 源码根目录（留空则在本目录/上一级目录查找）")
     return p.parse_args()
 
 
@@ -91,7 +108,10 @@ def _find_sdk_root(args: argparse.Namespace):
     if args.sdk_dir:
         roots = [Path(args.sdk_dir)]
     else:
-        roots = [HERE / "piper_sdk", HERE / "piper_sdk-main", HERE / "piper_sdk-master"]
+        # 脚本位于 rdk_x5/，官方 SDK 源码在上一级目录（piper_sdk/）
+        roots = [HERE / "piper_sdk", HERE.parent / "piper_sdk",
+                 HERE / "piper_sdk-main", HERE.parent / "piper_sdk-main",
+                 HERE / "piper_sdk-master", HERE.parent / "piper_sdk-master"]
     for r in roots:
         if not r.is_dir():
             continue
@@ -307,6 +327,7 @@ def do_go_zero(piper) -> bool:
 
 def main() -> int:
     _fix_console()
+    _install_signal_handlers()
     args = parse_args()
     print("=" * 62)
     print("PIPER-X 使能/失能/回零/单轴 5° 测试（回车 = OK 键，按一次翻转一次）")
@@ -320,7 +341,7 @@ def main() -> int:
         piper = connect(args, sdk)
     except Exception as e:
         print(f"[FAIL] 连接失败：{type(e).__name__}: {e}")
-        print("  排查：退出松灵上位机；确认 agx_cando 插件已安装；可试 --channel 1/2")
+        print("  排查：./rdk_x5/deploy.sh can 激活 CAN；ip -details link show can0；candump can0")
         return 1
 
     # 先被动等 1 秒，读一帧使能基线
@@ -353,9 +374,9 @@ def main() -> int:
                 print(f"  （忽略输入 {line!r}：回车=翻转使能，z=回零，1~6=对应轴转5°，q=退出）")
                 continue
             enabled = do_enable(piper) if not enabled else do_disable(piper)
-    except (KeyboardInterrupt, EOFError):
+    except (KeyboardInterrupt, EOFError, _ExitRequest) as e:
         print()
-        print("[EXIT] 收到 Ctrl+C / EOF")
+        print(f"[EXIT] 收到退出请求：{e or 'Ctrl+C / EOF'}")
     finally:
         if enabled:
             print("[EXIT] 退出前仍处于使能状态，自动发送失能指令 ...")

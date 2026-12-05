@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-PIPER-X 机械臂通信单独测试（不经过上位机，不下载/安装任何文件）
+PIPER-X 机械臂通信单独测试 —— RDK X5 迁移版（Ubuntu 22.04 + SocketCAN）
 
 基于官方 piper_sdk（已在本目录 piper_sdk/ 内，脚本自动加入 sys.path）：
   RAW CAN 层 : python-can 直接被动监听总线，统计反馈帧 ID 与频率（只读，不发帧）
@@ -10,16 +10,16 @@ PIPER-X 机械臂通信单独测试（不经过上位机，不下载/安装任�
 依据《PIPER X 用户手册(CN)》：
   第 3 章  CAN_H(黄)/CAN_L(蓝) 接 USB-CAN 模块
   第 6 章  CAN 2.0B、波特率 1000K、MOTOROLA(MSB) 格式
-接口默认值（pyAgxArm 官方指南同款约定）：
-  Windows  interface=agx_cando  channel="0"   （需 python-can-agx-cando 插件）
-  Linux    interface=socketcan  channel="can0"
-  macOS    interface=slcan      channel="/dev/ttyACM0"
+接口默认值（RDK X5）：
+  interface=socketcan  channel="can0"   （1 Mbps 经典 CAN，禁止 fd on）
+  用 ./rdk_x5/deploy.sh can 激活；多接口时用 --channel can_piper 指定
 
-运行示例（PowerShell）：
-  python test_arm_comm.py
-  python test_arm_comm.py --raw-only --duration 3
-  python test_arm_comm.py --sdk-only --channel 0
-  python test_arm_comm.py --enable-test
+运行示例（RDK X5 板端，工作目录 ~/piper_test/）：
+  ./rdk_x5/deploy.sh all                          # 一键装依赖+激活CAN+自检
+  python3 rdk_x5/test_arm_comm.py
+  python3 rdk_x5/test_arm_comm.py --raw-only --duration 3
+  python3 rdk_x5/test_arm_comm.py --sdk-only --channel can0
+  python3 rdk_x5/test_arm_comm.py --enable-test
 
 前置条件：
   - 完全退出松灵上位机（USB-CAN 设备同一时刻只能被一个程序占用）
@@ -27,7 +27,7 @@ PIPER-X 机械臂通信单独测试（不经过上位机，不下载/安装任�
     （注意：主臂模式下无法使能，demo piper_ctrl_enable.py 也有此说明）
   - 若之前用过拖动示教：确保示教指示灯长灭，并在上位机中
     先把操作模式切到「待机模式」，再切到「CAN 模式」（手册 3.1.3 注意事项 5）
-  - 依赖已由你手动下载并本地安装，见 requirements.txt
+  - 依赖由 ./rdk_x5/deploy.sh install 安装（python-can / typing_extensions / can-utils）
 """
 import argparse
 import collections
@@ -50,13 +50,7 @@ def _fix_console() -> None:
 
 
 def _default_iface():
-    s = platform.system()
-    if s == "Windows":
-        return "agx_cando", "0"
-    if s == "Linux":
-        return "socketcan", "can0"
-    if s == "Darwin":
-        return "slcan", "/dev/ttyACM0"
+    # RDK X5: Ubuntu 22.04 原生 SocketCAN；接口名可用 --channel 覆盖
     return "socketcan", "can0"
 
 
@@ -66,8 +60,8 @@ def parse_args() -> argparse.Namespace:
         description="PIPER-X 机械臂通信单独测试（只读为主，安全）",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p.add_argument("--interface", default=iface, help="python-can 接口名")
-    p.add_argument("--channel", default=channel, help="CAN 通道 / 设备索引")
+    p.add_argument("--interface", default=iface, help="python-can 接口名（RDK X5 固定 socketcan）")
+    p.add_argument("--channel", default=channel, help="SocketCAN 接口名（can0 / can_piper）")
     p.add_argument("--bitrate", type=int, default=BITRATE_DEFAULT, help="CAN 波特率")
     p.add_argument("--duration", type=float, default=5.0, help="每层测试的采样时长（秒）")
     p.add_argument("--sdk-dir", default="", help="piper_sdk 源码根目录（留空则自动在本目录查找）")
@@ -88,7 +82,7 @@ def preflight(args: argparse.Namespace) -> bool:
         import can
         print(f"  python-can  : {getattr(can, '__version__', '未知')}  OK")
     except ImportError:
-        print("  python-can  : 未安装 -> 请先安装（见 requirements.txt）")
+        print("  python-can  : 未安装 -> 执行 ./rdk_x5/deploy.sh install")
         return False
     return True
 
@@ -97,7 +91,10 @@ def _find_sdk_root(args: argparse.Namespace):
     if args.sdk_dir:
         roots = [Path(args.sdk_dir)]
     else:
-        roots = [HERE / "piper_sdk", HERE / "piper_sdk-main", HERE / "piper_sdk-master"]
+        # 脚本位于 rdk_x5/，官方 SDK 源码在上一级目录（piper_sdk/）
+        roots = [HERE / "piper_sdk", HERE.parent / "piper_sdk",
+                 HERE / "piper_sdk-main", HERE.parent / "piper_sdk-main",
+                 HERE / "piper_sdk-master", HERE.parent / "piper_sdk-master"]
     for r in roots:
         if not r.is_dir():
             continue
@@ -156,10 +153,10 @@ def raw_can_test(args: argparse.Namespace) -> bool:
     if bus is None:
         print(f"[FAIL] 打开 CAN 接口失败：{type(last_error).__name__}: {last_error}")
         print("  排查建议：")
-        print("   - Windows：确认已本地安装 python-can-agx-cando 插件（cando.dll 随包提供）")
-        print("   - 确认已完全退出松灵上位机，USB-CAN 设备没有被独占")
-        print("   - 确认设备管理器里 USB-CAN 模块正常枚举；可试 --channel 1 / 2 换设备索引")
-        print("   - Linux：先执行 sudo ip link set can0 up type can bitrate 1000000")
+        print("   - 执行 ./rdk_x5/deploy.sh can 激活 CAN（1 Mbps 经典帧，禁止 fd on）")
+        print("   - ip -details link show can0 确认 state UP / bitrate 1000000")
+        print("   - 确认机械臂 24V 上电、CAN_H/CAN_L 接线与两端 120Ω 终端电阻")
+        print("   - interface 名称不对时用 --channel can_piper 指定")
         return False
     print(f"[OK] 已打开 {args.interface}:{args.channel}，开始被动监听 {args.duration} 秒 ...")
 
@@ -261,9 +258,9 @@ def sdk_test(args: argparse.Namespace, sdk) -> bool:
     except Exception as e:
         print(f"[FAIL] piper_sdk 连接失败：{type(e).__name__}: {e}")
         print("  排查建议：")
-        print("   - Windows 下若报未知接口 agx_cando，说明 python-can-agx-cando 插件未本地安装")
-        print("   - 确认已完全退出松灵上位机；设备索引可试 --channel 1 / 2")
-        print("   - Linux 下先激活：bash piper_sdk/piper_sdk/can_activate.sh can0 1000000")
+        print("   - 执行 ./rdk_x5/deploy.sh can 激活 CAN 后重试")
+        print("   - 检查 SDK 源码：ls ../piper_sdk/piper_sdk/__init__.py")
+        print("   - 板载 CAN FD 需加载 m_can/tcan4x5x，且不要开启 fd on")
         return False
 
     count = 0
