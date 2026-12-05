@@ -1,0 +1,39 @@
+# ============================================================
+# dpg-hackson / PIPER-X 机械臂通信测试 依赖清单
+# 说明：本文件只是清单，测试脚本不会自动下载或安装任何东西。
+#       需要的文件请你手动下载并拉到本目录，再按下方命令本地安装。
+# ============================================================
+
+# 1) 唯一可直接 pip 安装的依赖（要求 > 3.3.4，实测可用 4.6.1）
+#    联网安装：python -m pip install "python-can==4.6.1"
+#    离线安装：先手动下载 python_can-4.6.1-py3-none-any.whl 放到 wheels/ 目录，
+#             再执行 python -m pip install wheels/python_can-4.6.1-py3-none-any.whl
+python-can==4.6.1
+
+# 2) typing_extensions（piper_sdk 的 V3 接口源码 import 了它；
+#    多数环境已自带，若报 ImportError 再手动下载 whl 放到 wheels/ 本地安装）
+typing_extensions
+
+# 3) Windows 必需（Linux 不需要）：python-can-agx-cando 插件源码 ZIP
+#    下载地址：https://github.com/agilexrobotics/python-can-agx-cando
+#    解压到 dpg-hackson/python-can-agx-cando/ 后，在其源码根目录执行：
+#    python -m pip install . --no-deps
+#    （--no-deps 确保 pip 不会顺带联网下载任何依赖；cando.dll 在包内，无需单独下载）
+#
+# 4) piper_sdk：你已经下载到 dpg-hackson/piper_sdk/，测试脚本会自动把该目录
+#    加入 sys.path 直接导入，无需安装；如想全局安装可在其根目录执行：
+#    python -m pip install . --no-deps
+#
+# 推荐目录结构：
+#   dpg-hackson/
+#     piper_sdk/                 (官方 SDK 源码，已就位)
+#     python-can-agx-cando/      (Windows USB-CAN 插件源码 ZIP 解压，待下载)
+#     wheels/                    (可选：离线用的 python_can / typing_extensions whl)
+#     test_arm_comm.py
+#     requirements.txt
+#
+# 5) 若改在 Linux / Ubuntu / RDK 上跑：
+#    sudo apt install can-utils
+#    激活 CAN：bash piper_sdk/piper_sdk/can_activate.sh can0 1000000
+#    （或 sudo ip link set can0 up type can bitrate 1000000）
+#    并把脚本参数改为 --interface socketcan --channel can0
