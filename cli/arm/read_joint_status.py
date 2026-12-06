@@ -23,12 +23,12 @@
     bit4 碰撞保护       bit5 驱动器错误   bit6 使能状态     bit7 堵转保护
 
 用法（PowerShell，在 dpg-hackson 根目录执行；需先退出松灵上位机、机械臂 24V 供电并处于 CAN 模式）：
-    python self_written/read_joint_status.py                     # 单次读取，打印表格
-    python self_written/read_joint_status.py --watch             # 连续刷新（Ctrl+C 退出）
-    python self_written/read_joint_status.py --watch --json      # 每行一条 JSON，便于接入 OPC UA / 采集程序
-    python self_written/read_joint_status.py --demo              # 无需硬件，用样例数据验证显示
-    python self_written/read_joint_status.py --channel 1         # 指定 USB-CAN 设备索引
-    python self_written/read_joint_status.py --interface socketcan --channel can0   # Linux
+    python cli/arm/read_joint_status.py                     # 单次读取，打印表格
+    python cli/arm/read_joint_status.py --watch             # 连续刷新（Ctrl+C 退出）
+    python cli/arm/read_joint_status.py --watch --json      # 每行一条 JSON，便于接入 OPC UA / 采集程序
+    python cli/arm/read_joint_status.py --demo              # 无需硬件，用样例数据验证显示
+    python cli/arm/read_joint_status.py --channel 1         # 指定 USB-CAN 设备索引
+    python cli/arm/read_joint_status.py --interface socketcan --channel can0   # Linux
 """
 import argparse
 import json
@@ -93,9 +93,11 @@ def connect(args: argparse.Namespace):
     """打开 CAN 端口并启动 SDK 接收线程，返回接口实例。"""
     import can  # noqa: F401  仅用于兼容分支
 
-    # 脚本位于 self_written/，官方 SDK 源码在上一级目录（piper_sdk/）
+    # 脚本位于 cli/arm/，官方 SDK 源码在仓库根（piper_sdk/）
     roots = ([Path(args.sdk_dir)] if args.sdk_dir
-             else [HERE / "piper_sdk", HERE.parent / "piper_sdk", HERE, HERE.parent])
+             else [HERE / "piper_sdk", HERE.parent / "piper_sdk",
+                   HERE.parent.parent / "piper_sdk", HERE, HERE.parent,
+                   HERE.parent.parent])
     for root in roots:
         if (root / "piper_sdk" / "__init__.py").is_file():
             sys.path.insert(0, str(root))

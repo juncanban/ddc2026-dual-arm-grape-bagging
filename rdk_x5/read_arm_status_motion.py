@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-PiPER-X 关节「状态 + 运动」联合读取测试（复用同目录 read_joint_status.py 的状态部分（RDK X5 迁移版））。
+PiPER-X 关节「状态 + 运动」联合读取测试（复用同目录 read_joint_status.py 的状态部分（RDK X5 迁移版 / can_arm1））。
 
 两个上位机窗口的数据来源：
 
@@ -58,7 +58,7 @@ def parse_args() -> argparse.Namespace:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument("--interface", default=iface, help="python-can 接口名（RDK X5 固定 socketcan）")
-    p.add_argument("--channel", default=channel, help="SocketCAN 接口名（can0 / can_piper）")
+    p.add_argument("--channel", default=channel, help="SocketCAN 固定接口名（can_arm1 / can_arm2）")
     p.add_argument("--bitrate", type=int, default=base.BITRATE_DEFAULT, help="CAN 波特率")
     p.add_argument("--sdk-dir", default="", help="piper_sdk 源码根目录（留空则自动查找）")
     p.add_argument("--watch", action="store_true", help="连续刷新，默认只读取一次")

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-读取 PiPER-X 六个关节的全部状态 —— RDK X5 迁移版（Ubuntu 22.04 + SocketCAN）。
+读取 PiPER-X 六个关节的全部状态 —— RDK X5 迁移版（jim-hand / SocketCAN）。
 字段与上位机「关节参数窗口」一一对应。
 
 数据来源（piper_sdk 的周期反馈帧，纯读取，不使能、不运动）：
@@ -24,12 +24,11 @@
     bit4 碰撞保护       bit5 驱动器错误   bit6 使能状态     bit7 堵转保护
 
 用法（RDK X5 / bash，工作目录 ~/piper_test/；机械臂 24V 供电并处于 CAN 模式）：
-    python3 rdk_x5/read_joint_status.py --demo                   # 无需硬件，验证显示
-    python3 rdk_x5/read_joint_status.py                          # 单次读取，打印表格
-    python3 rdk_x5/read_joint_status.py --watch                  # 连续刷新（Ctrl+C 退出）
-    python3 rdk_x5/read_joint_status.py --watch --json           # JSON Lines，便于接 OPC UA
-    python3 rdk_x5/read_joint_status.py --channel can_piper      # 指定 SocketCAN 接口名
-    ./rdk_x5/deploy.sh can                                       # 首次先激活 CAN
+    python3 rdk_x5/read_joint_status.py --demo                        # 无需硬件，验证显示
+    python3 rdk_x5/read_joint_status.py --channel can_arm1            # 第一臂，单次读取
+    python3 rdk_x5/read_joint_status.py --channel can_arm2 --watch    # 第二臂，连续刷新
+    python3 rdk_x5/read_joint_status.py --channel can_arm1 --watch --json  # JSON Lines
+    ./rdk_x5/deploy.sh can                                           # 首次先激活两路 CAN
 """
 import argparse
 import json
@@ -64,8 +63,8 @@ def _fix_console() -> None:
 
 
 def _default_iface():
-    # RDK X5: Ubuntu 22.04 原生 SocketCAN；接口名可用 --channel 覆盖
-    return "socketcan", "can0"
+    # RDK X5: 按 USB 序列号固定的第一臂接口；第二臂显式 --channel can_arm2
+    return "socketcan", "can_arm1"
 
 
 def parse_args() -> argparse.Namespace:
@@ -75,7 +74,7 @@ def parse_args() -> argparse.Namespace:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument("--interface", default=iface, help="python-can 接口名（RDK X5 固定 socketcan）")
-    p.add_argument("--channel", default=channel, help="SocketCAN 接口名（can0 / can_piper）")
+    p.add_argument("--channel", default=channel, help="SocketCAN 固定接口名（can_arm1 / can_arm2）")
     p.add_argument("--bitrate", type=int, default=BITRATE_DEFAULT, help="CAN 波特率")
     p.add_argument("--sdk-dir", default="", help="piper_sdk 源码根目录（留空则自动查找）")
     p.add_argument("--watch", action="store_true", help="连续刷新，默认只读取一次")
@@ -90,9 +89,11 @@ def connect(args: argparse.Namespace):
     """打开 CAN 端口并启动 SDK 接收线程，返回接口实例。"""
     import can  # noqa: F401  仅用于兼容分支
 
-    # 脚本位于 rdk_x5/，官方 SDK 源码在上一级目录（piper_sdk/）
+    # 脚本位于 rdk_x5/，官方 SDK 源码在 ~/piper_test/sdk/piper_sdk/（可用 --sdk-dir 指定）
     roots = ([Path(args.sdk_dir)] if args.sdk_dir
-             else [HERE / "piper_sdk", HERE.parent / "piper_sdk", HERE, HERE.parent])
+             else [HERE / "piper_sdk", HERE.parent / "piper_sdk",
+                   HERE.parent.parent / "piper_sdk", HERE, HERE.parent,
+                   HERE.parent.parent])
     for root in roots:
         if (root / "piper_sdk" / "__init__.py").is_file():
             sys.path.insert(0, str(root))

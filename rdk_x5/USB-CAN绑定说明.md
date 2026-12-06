@@ -1,8 +1,8 @@
-# RDK X5 双 USB-CAN 端口与接口绑定说明
+# RDK X5 USB 端口与接口绑定说明
 
-> 适用：两台 AgileX PiPER-X 机械臂各接一路 candleLight USB-CAN，运行于 RDK X5（RDK OS 3.5.0 / 内核 6.1.83）。
-> 结论先行：**接口名 `can0/can1/can2`、`can_piper` 一律弃用，统一使用按序列号绑定的 `can_arm1` / `can_arm2`。**
-> 记录时间：2026-12-06
+> 适用：两台 AgileX PiPER-X 机械臂各接一路 candleLight USB-CAN，另接一台 DexHand021 S 三指灵巧手（ZLG USBCANFD-100U-mini）与一颗掌心 UVC 相机，运行于 RDK X5（RDK OS 3.5.0 / 内核 6.1.83）。
+> 结论先行：**接口名 `can0/can1/can2`、`can_piper` 一律弃用，机械臂统一使用按序列号绑定的 `can_arm1` / `can_arm2`；灵巧手与相机不走 SocketCAN，见第 6.1 节。**
+> 记录时间：2026-12-06；本次按 `jim-hand` 分支迁移版补充灵巧手链路。
 
 ---
 
@@ -20,6 +20,14 @@ RDK X5 的 USB2.0 总线（`usb1`，xHCI）下挂一颗板载 **Genesys Logic US
 
 两个机械臂适配器是同型号（candleLight / `gs_usb` 原生 SocketCAN），**不是 USB 转串口**，因此系统里不会出现 `/dev/ttyUSB*`、`/dev/ttyACM*`；它们表现为网络接口 `canX`。`can0` 是板载 SPI 的 TCAN4X5X（`m_can` / `tcan4x5x`），与机械臂无关。
 
+**另外两条 USB 链路与机械臂完全不同，迁移时最容易搞混：**
+
+| 设备 | USB 口 | 在 Linux 上的形态 | 访问方式 |
+| --- | --- | --- | --- |
+| 灵巧手 ZLG USBCANFD-100U-mini | `1-1.1` | USB 设备（`3068:0009`），**无 `canX` 接口**、无 `/dev/ttyUSB*` | 厂商 `libdexhand.so` 通过 **libusb** 直连私有协议，Python SDK 的 `DexHand021S(AdapterType.ZLG_MINI)` 打开；需要 udev 给权限 |
+| 掌心 UVC 相机 | `1-1.2` | `/dev/video*` | OpenCV V4L2（`--cam-backend any`），**不能用 Windows 的 `dshow`/`msmf` 后端** |
+
+> 也就是说：X5 上同时存在 **三条互相独立的总线**——两路 SocketCAN（机械臂）、一路厂商私有 USB-CANFD（灵巧手）、一路 UVC（相机）。灵巧手**不占** `can_arm1/can_arm2`，反过来机械臂脚本也绝不能去开 ZLG 盒子。
 > 注意：`SN=200901010001` 属于摄像头，不要误当成某个 CAN 适配器；只查单个端口的序列号、不打印 VID:PID 与产品名，很容易误判。
 
 ---
@@ -133,7 +141,7 @@ timeout 2 candump -n 5 can_arm1
 
 - 所有板端脚本显式写通道，**不再使用默认 `can0`**（那是板载 SPI CAN）：
   ```bash
-  cd ~/piper_test && export PYTHONPATH=~/piper_test/piper_sdk
+  cd ~/piper_test && export PYTHONPATH=~/piper_test/sdk/piper_sdk
   ./rdk_x5/.venv/bin/python rdk_x5/read_joint_status.py   --channel can_arm1   # 第一臂（只读）
   ./rdk_x5/.venv/bin/python rdk_x5/read_joint_status.py   --channel can_arm2   # 第二臂（只读）
   ./rdk_x5/.venv/bin/python rdk_x5/test_enable_toggle.py --channel can_arm1 --log-file ~/piper_test/mon_arm1.log
@@ -150,14 +158,30 @@ timeout 2 candump -n 5 can_arm1
 - **两臂必须分开测试**：一次只启动一个脚本实例、只驱动一条臂的指定轴，另一臂不得动；动作/使能代码由操作者本人在命令行执行。
 - 上使能后 6 个关节带电保持当前位置，动作前确认周围空旷、支架稳固、24V 供电、已退出松灵上位机、机械臂处于 CAN/从臂模式。
 
+### 6.1 灵巧手 / 相机的额外约定（`jim-hand` 分支新增）
+
+- **ZLG 盒子权限**：厂商库通过 libusb 直连，普通用户会打不开设备。把仓库副本 `rdk_x5/99-dexrobot-libusb.rules` 放到板端 `/etc/udev/rules.d/` 并重载：
+  ```bash
+  sudo cp ~/piper_test/rdk_x5/99-dexrobot-libusb.rules /etc/udev/rules.d/
+  sudo udevadm control --reload-rules && sudo udevadm trigger
+  lsusb -d 3068:0009     # 应看到 USBCANFD-100U-mini
+  ```
+  规则内容：`SUBSYSTEM=="usb", ATTR{idVendor}=="3068", ATTR{idProduct}=="0009", MODE="0777"`。
+- **动态库必须用完整版**：官方 Python SDK 子模块 `dexhand_sdk_python/cpp/sdk/lib/linux/aarch64/libdexhand.so` 缺 3 个触觉增量导出（`get_normal_pressure_delta_021s` / `get_tangent_pressure_angle_021s` / `get_tangent_pressure_delta_021s`），与 Windows 上踩过的坑相同。迁移版脚本统一把 `LibDexHand` 换成 `dexhand_sdk_cpp/lib/linux/aarch64/libdexhand.so`（完整版）。两个库 SHA256 不同，**不要用 `cpp/sdk` 里那个**。
+- **相机后端**：X5 用 V4L2，控制台默认 `--cam-backend any`；`--list-cam` 枚举 `/dev/video*`。DShow/MSMF 是 Windows 专用。
+- **板端目录**：灵巧手 SDK 建议放 `~/piper_test/sdk/dexrobot/`（内含 `dexhand_sdk_python/` 与 `dexhand_sdk_cpp/`），与 `sdk/piper_sdk/` 平级；若板端已有软链接指向别处，用 `--sdk <目录>` 或 `DEXHAND_SDK` 环境变量显式指定，**不要猜路径**。
+- **预检必须遍历所有口**：`for d in /sys/bus/usb/devices/1-1*; ...` 打印 VID:PID + 序列号 + 产品名；每次动手前重新确认，绝不沿用上一轮结论。
+
 ---
 
 ## 7. 相关文件
 
 | 文件 | 说明 |
 | --- | --- |
-| `rdk_x5/99-piper-can.rules` | udev 规则的**仓库副本**（与板端一致）；重刷板子时复制到 `/etc/udev/rules.d/` 并 `udevadm control --reload-rules` |
+| `rdk_x5/99-piper-can.rules` | 双机械臂 udev 规则的**仓库副本**（按 SN 绑定 `can_arm1/can_arm2`）；重刷板子时复制到 `/etc/udev/rules.d/` 并 `udevadm control --reload-rules` |
+| `rdk_x5/99-dexrobot-libusb.rules` | 灵巧手 ZLG 盒子 libusb 权限规则的**仓库副本**（`3068:0009`） |
 | `/etc/udev/rules.d/99-piper-can.rules` | 板端 udev 绑定规则（本文件第 4 节，不在 git 仓库内） |
-| `rdk_x5/README.md` | RDK X5 迁移说明（CAN 后端、SDK、部署步骤） |
-| `rdk_x5/deploy.sh` | 板端一键部署；注意其 `can usb` 分支会改名，见第 6 节 |
+| `rdk_x5/README.md` | **jim-hand 版迁移说明**：双链路、aarch64 动态库坑、部署步骤与验证清单 |
+| `rdk_x5/USB-CAN绑定说明.md` | 本文件：USB 拓扑、绑定关系、漂移时间线与预检命令 |
+| `rdk_x5/deploy.sh` | 板端一键部署；`can usb` / 官方 `can_activate.sh` 已弃用，见第 6 节 |
 | `docs/PiPER-X产品手册.md` | 机械臂安全与 CAN 连接章节 |

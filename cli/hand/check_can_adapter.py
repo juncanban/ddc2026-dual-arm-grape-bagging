@@ -7,8 +7,8 @@ import sys
 from ctypes import CDLL, c_uint32, c_void_p
 
 SDK_WIN = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "vendor", "dexrobot", "dexhand_sdk_python", "cpp", "sdk", "lib", "windows",
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "dexrobot", "dexhand_sdk_python", "cpp", "sdk", "lib", "windows",
 )
 os.add_dll_directory(SDK_WIN)
 os.add_dll_directory(os.path.join(SDK_WIN, "kerneldlls"))

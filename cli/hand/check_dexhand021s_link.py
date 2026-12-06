@@ -3,7 +3,7 @@
 原则：
   - 只做只读查询 + 打开/关闭状态上报，绝不调用 move_finger / reset_joints / clear_error。
   - 不修改设备 ID、不写任何参数，退出前恢复默认状态上报设置。
-输出：JSON 结果写入 self_written/dexhand021s_can_report.json，同时打印到 stdout。
+输出：JSON 结果写入 cli/hand/dexhand021s_can_report.json，同时打印到 stdout。
 """
 import json
 import math
@@ -12,8 +12,8 @@ import sys
 import time
 from ctypes import c_bool
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SDK = os.path.join(ROOT, "vendor", "dexrobot", "dexhand_sdk_python")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # cli/hand -> 仓库根
+SDK = os.path.join(ROOT, "sdk", "dexrobot", "dexhand_sdk_python")
 WIN = os.path.join(SDK, "cpp", "sdk", "lib", "windows")
 os.add_dll_directory(WIN)
 os.add_dll_directory(os.path.join(WIN, "kerneldlls"))
@@ -28,7 +28,7 @@ from dexhand.dexhand import AdapterType  # noqa: E402
 # 缺少 3 个触觉增量接口，直接实例化会 AttributeError。
 # 改用同期 C++ SDK main 分支的完整 DLL（接口签名一致），不改动供应商仓库。
 from ctypes import CDLL  # noqa: E402
-LATEST_DLL = os.path.join(ROOT, "vendor", "dexrobot", "dexhand_sdk_cpp",
+LATEST_DLL = os.path.join(ROOT, "sdk", "dexrobot", "dexhand_sdk_cpp",
                           "lib", "windows", "dexhand.dll")
 if os.path.exists(LATEST_DLL):
     os.add_dll_directory(os.path.dirname(LATEST_DLL))

@@ -26,7 +26,7 @@ typing_extensions
 #
 # 推荐目录结构：
 #   dpg-hackson/
-#     self_written/              (自研程序，4 个 .py 脚本)
+#     cli/              (自研程序，4 个 .py 脚本)
 #       test_arm_comm.py
 #       test_enable_toggle.py
 #       read_joint_status.py
@@ -37,7 +37,7 @@ typing_extensions
 #     requirements.txt
 #
 #    脚本会自动在上一级目录查找 piper_sdk/ 并加入 sys.path，
-#    所以从 dpg-hackson 根目录执行 python self_written/xxx.py 即可。
+#    所以从 dpg-hackson 根目录执行 python cli/xxx.py 即可。
 #
 # 5) 若改在 Linux / Ubuntu / RDK 上跑：
 #    sudo apt install can-utils

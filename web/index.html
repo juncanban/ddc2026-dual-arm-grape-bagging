@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>双臂 PiPER-X 测试控制台</title>
+<style>
+  :root {
+    --bg: #f2f4f7; --panel: #fff; --line: #d8dde5; --text: #1f2733;
+    --sub: #6b7684; --accent: #2563eb; --danger: #dc2626; --ok: #16a34a;
+    --warn: #d97706; --chip: #eef2ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+         background: var(--bg); color: var(--text); font-size: 14px; }
+  header { background: #1e293b; color: #fff; padding: 10px 18px;
+           display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  header .meta { color: #94a3b8; font-size: 12px; }
+  .wrap { display: grid; grid-template-columns: 220px 1fr; gap: 14px; padding: 14px; align-items: start; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+          padding: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+  .card h2 { font-size: 15px; margin: 0 0 12px; padding-bottom: 8px;
+             border-bottom: 1px solid var(--line); }
+  .side { position: sticky; top: 14px; }
+  .side label { display: block; font-size: 12px; color: var(--sub); margin: 10px 0 4px; }
+  .side input { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; }
+  .side .hint { font-size: 11px; color: var(--sub); line-height: 1.5; margin-top: 12px; }
+  .toolbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+  .toolbar .sep { width: 1px; height: 28px; background: var(--line); }
+  button { cursor: pointer; border: 1px solid var(--line); background: #fff; color: var(--text);
+           border-radius: 6px; padding: 7px 12px; font-size: 13px; }
+  button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+  button.danger:hover:not(:disabled) { background: #b91c1c; color: #fff; }
+  button.sq { width: 34px; height: 34px; padding: 0; font-size: 18px; font-weight: 600; }
+  button.hold { width: 40px; height: 36px; touch-action: none; user-select: none; }
+  button.hold:active, button.hold.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .debug-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+  .debug-row label { font-size: 12px; color: var(--sub); }
+  .debug-row .sep { width: 1px; height: 26px; background: var(--line); }
+  .debug-row select { padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; }
+  input[type=number] { width: 88px; padding: 6px 8px; border: 1px solid var(--line);
+                       border-radius: 5px; text-align: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 150px; accent-color: var(--accent); }
+  .arms { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .arm-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  .arm-head .name { font-weight: 700; font-size: 16px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 11px;
+           background: var(--chip); color: var(--accent); }
+  .badge.on { background: #dcfce7; color: var(--ok); }
+  .badge.off { background: #fee2e2; color: var(--danger); }
+  .joint { display: grid; grid-template-columns: 62px 40px 40px 1fr;
+           align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--line); }
+  .joint:last-child { border-bottom: none; }
+  .joint .lbl { font-weight: 600; color: var(--sub); }
+  .joint .actual { font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 600; text-align: right; }
+  .joint .lim { font-size: 11px; color: var(--sub); text-align: right; }
+  .arm-actions { display: flex; gap: 8px; margin-top: 12px; }
+  .status { margin-top: 12px; padding: 10px; background: #f8fafc; border: 1px solid var(--line);
+            border-radius: 6px; font-size: 12px; line-height: 1.7; }
+  .status b { color: var(--sub); font-weight: 500; }
+  .grip { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .grip-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .log { margin-top: 14px; height: 130px; overflow: auto; background: #0f172a; color: #cbd5e1;
+         border-radius: 6px; padding: 10px; font-family: Consolas, monospace; font-size: 12px; }
+  .log .e { color: #fca5a5; } .log .s { color: #86efac; }
+  .warnbar { background: #fef3c7; border: 1px solid #fcd34d; color: #92400e;
+             padding: 9px 14px; border-radius: 6px; margin-bottom: 14px; font-size: 13px; }
+  @media (max-width: 1000px) { .arms { grid-template-columns: 1fr; } .wrap { grid-template-columns: 1fr; } .side { position: static; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>双臂 PiPER-X 测试控制台</h1>
+  <span class="meta">Web 桥接 → piper_sdk → can_arm1 / can_arm2</span>
+  <span class="meta" id="connState" style="margin-left:auto;color:#94a3b8">未连接</span>
+</header>
+
+<div class="wrap">
+  <div class="card side">
+    <h2>连接设置</h2>
+    <label>服务地址</label>
+    <input id="baseUrl" value="http://127.0.0.1:8080" />
+    <label>令牌（可选）</label>
+    <input id="token" type="password" placeholder="若服务端 --token 则填写" />
+    <div class="hint">
+      <b>主区连续点动：</b>按住 <b>− / +</b> 由后端约 25Hz 持续发小步指令，松开立即停止；默认速度 15%，用于把两臂摆到工作区。<br>
+      <b>独立调试区：</b>单次点动/设定，步长上限默认 <b>10°</b>、可调至服务端硬上限（默认 30°），与主区参数完全分开。<br>
+      主区每次相对位移 ≤5°；调试区上限由本区「上限」控制。保持轴若超出 SDK 命令限位且距边界在允许步长内，后端会在同一条指令里显式拉回边界并提示；距离过大则拒绝，需人工调整。<br>
+      <b>操作顺序：</b>先确认两臂处于 CAN 模式/从臂模式，再点各自「使能」。<br>
+      <b>急停</b>立即失能两臂；到位未确认时请目视检查。<br>
+      <b>夹爪</b>仅在臂1开放，行程 0–70 mm（0x159 行程模式）。<br>
+      修改服务地址后点击「测试连接」。
+    </div>
+    <button id="btnConnect" style="width:100%;margin-top:10px">测试连接</button>
+    <button id="btnLimits" style="width:100%;margin-top:6px">读取限位</button>
+  </div>
+
+  <div>
+    <div class="warnbar">⚠ 上使能后机械臂带电保持当前位置。主区按住 −/+ 连续运动、松开即停；测试前确认周围空旷、支架稳固，手不要放在关节运动范围内。</div>
+
+    <div class="card toolbar">
+      <span>连续速度</span>
+      <input type="range" id="contSpeed" min="1" max="100" value="15" />
+      <span id="contSpeedVal">15%</span>
+      <span class="badge" id="contState">连续待机</span>
+      <span class="sep"></span>
+      <button class="primary" id="btnEnableAll">两臂使能</button>
+      <button id="btnDisableAll">两臂失能</button>
+      <button id="btnZeroAll">两臂回零</button>
+      <span class="sep"></span>
+      <button class="danger" id="btnEstop">急停</button>
+    </div>
+
+    <div class="arms">
+      <div class="card" id="card-arm1">
+        <div class="arm-head">
+          <span class="name">臂 1 <span class="badge" id="ch1">can_arm1</span></span>
+          <span><span class="badge off" id="en1">失能</span></span>
+        </div>
+        <div id="joints-arm1"></div>
+        <div class="arm-actions">
+          <button class="primary" data-act="enable" data-arm="arm1">使能</button>
+          <button data-act="disable" data-arm="arm1">失能</button>
+          <button data-act="zero" data-arm="arm1">回零</button>
+        </div>
+        <div class="grip">
+          <b>夹爪控制（臂1）</b>
+          <div class="grip-row" style="margin-top:8px">
+            <span>目标行程</span>
+            <input type="number" id="gripTarget" value="0" step="1" min="0" max="70" /> mm
+            <button data-act="gripper" data-arm="arm1">设置</button>
+            <button data-act="gripper" data-arm="arm1" data-extra='{"action":"open"}'>全开</button>
+            <button data-act="gripper" data-arm="arm1" data-extra='{"action":"close"}'>全关</button>
+          </div>
+          <div class="status" id="gripStatus">夹爪反馈: --</div>
+        </div>
+        <div class="status" id="status-arm1">状态: --</div>
+      </div>
+
+      <div class="card" id="card-arm2">
+        <div class="arm-head">
+          <span class="name">臂 2 <span class="badge" id="ch2">can_arm2</span></span>
+          <span><span class="badge off" id="en2">失能</span></span>
+        </div>
+        <div id="joints-arm2"></div>
+        <div class="arm-actions">
+          <button class="primary" data-act="enable" data-arm="arm2">使能</button>
+          <button data-act="disable" data-arm="arm2">失能</button>
+          <button data-act="zero" data-arm="arm2">回零</button>
+        </div>
+        <div class="status" id="status-arm2">状态: --</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px;border-color:#bbf7d0">
+      <h2>单次点动调试（独立区，步长上限可调）</h2>
+      <div class="debug-row">
+        <label>机械臂</label>
+        <select id="dbgArm">
+          <option value="arm1">臂1</option>
+          <option value="arm2">臂2</option>
+        </select>
+        <label>关节</label>
+        <select id="dbgJoint">
+          <option value="1">轴1</option><option value="2">轴2</option>
+          <option value="3">轴3</option><option value="4">轴4</option>
+          <option value="5">轴5</option><option value="6">轴6</option>
+        </select>
+        <label>步长</label>
+        <input id="dbgStep" type="number" value="10" step="0.5" min="0.1" max="10" />
+        <label>上限</label>
+        <input id="dbgMaxStep" type="number" value="10" step="0.5" min="1" max="30" />
+        <label>速度</label>
+        <input type="range" id="dbgSpeed" min="1" max="100" value="30" />
+        <span id="dbgSpeedVal">30%</span>
+      </div>
+      <div class="debug-row">
+        <button data-dbg-jog="-1">− 单次</button>
+        <button data-dbg-jog="1">+ 单次</button>
+        <span class="sep"></span>
+        <label>目标角度</label>
+        <input id="dbgTarget" type="number" step="0.1" />
+        <button data-dbg-set>设置</button>
+        <span class="badge" id="dbgActual">当前 --</span>
+      </div>
+      <div class="hint">此区域上限默认 10°，可在「上限」里调到服务端硬上限（默认 30°）；只发一次并等待到位；主区连续点动仍固定每次相对 ≤5°，两套参数互不影响。</div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <h2>事件日志</h2>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const NAME = {arm1: "臂1", arm2: "臂2"};
+let LIMITS = [[-180,180],[-180,180],[-180,180],[-180,180],[-180,180],[-180,180]];
+let BUSY = false;
+let ACTUAL = {arm1: [0,0,0,0,0,0], arm2: [0,0,0,0,0,0]};
+let LAST_CONT_ERROR = "", LAST_CONT_NOTE = "";
+
+function log(msg, cls="") {
+  const el = $("log");
+  const t = new Date().toLocaleTimeString("zh-CN", {hour12:false});
+  const line = document.createElement("div");
+  line.className = cls;
+  line.textContent = `[${t}] ${msg}`;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+}
+
+function base() { return $("baseUrl").value.trim().replace(/\/$/, ""); }
+function headers() {
+  const h = {"Content-Type": "application/json"};
+  const t = $("token").value.trim();
+  if (t) h["X-Auth-Token"] = t;
+  return h;
+}
+
+async function api(path, body) {
+  const opt = {method: body ? "POST" : "GET", headers: headers()};
+  if (body) opt.body = JSON.stringify(body);
+  const r = await fetch(base() + path, opt);
+  const j = await r.json();
+  if (!r.ok || j.ok === false) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+
+const CONT = {active:false, arm:null, joint:null, dir:null, btn:null};
+const CONT_JOG_STEP = 0.5;
+
+function setContState(text, on) {
+  $("contState").textContent = text;
+  $("contState").className = "badge " + (on ? "on" : "");
+}
+
+async function startContinuous(arm, joint, dir, btn) {
+  if (CONT.active) return;
+  CONT.active = true; CONT.arm = arm; CONT.joint = Number(joint);
+  CONT.dir = Number(dir); CONT.btn = btn;
+  btn.classList.add("active");
+  setContState(`连续中 ${NAME[arm]}轴${joint} ${dir > 0 ? "+" : "−"}`, true);
+  log(`开始连续点动：${NAME[arm]}轴${joint} ${dir > 0 ? "+" : "−"}，速度 ${$("contSpeed").value}%`, "s");
+  try {
+    const r = await api("/api/jog_start", {
+      arm, joint: Number(joint), direction: Number(dir),
+      speed: +$("contSpeed").value, step: CONT_JOG_STEP
+    });
+    if (r.note) log(`连续点动提示：${r.note}`, "e");
+  } catch (e) {
+    log(`开始连续点动失败，已停止：${e.message}`, "e");
+    await stopContinuous();
+  }
+}
+
+async function stopContinuous() {
+  const arm = CONT.arm;
+  const wasActive = CONT.active;
+  CONT.active = false;
+  if (CONT.btn) CONT.btn.classList.remove("active");
+  CONT.btn = null;
+  setContState("连续待机", false);
+  if (!wasActive && !arm) return;
+  try {
+    const r = await api("/api/jog_stop", {arm: arm || undefined});
+    log(`停止连续点动：${NAME[arm] || "未指定臂"}${r.note ? "（" + r.note + "）" : ""}`, "s");
+  } catch (e) {
+    log(`停止指令失败：${e.message}`, "e");
+  }
+  CONT.arm = null; CONT.joint = null; CONT.dir = null;
+}
+
+function updateDebugView() {
+  const arm = $("dbgArm").value, j = Number($("dbgJoint").value);
+  const cur = Number((ACTUAL[arm] || [])[j - 1]);
+  $("dbgActual").textContent = Number.isFinite(cur) ? `当前 ${cur.toFixed(2)}°` : "当前 --";
+  const inp = $("dbgTarget");
+  if (document.activeElement !== inp && Number.isFinite(cur)) inp.value = cur.toFixed(1);
+}
+
+function applyDebugCap(announce = true) {
+  const capEl = $("dbgMaxStep"), stepEl = $("dbgStep");
+  const hard = Number(capEl.max) || 30;
+  let cap = parseFloat(capEl.value);
+  if (!Number.isFinite(cap)) cap = 10;
+  cap = Math.min(hard, Math.max(1, cap));
+  capEl.value = cap;
+  stepEl.max = cap;
+  if (parseFloat(stepEl.value) > cap) stepEl.value = cap;
+  if (announce) log(`调试单步上限已设为 ${cap}°（服务端硬上限 ${hard}°）`, "s");
+  return cap;
+}
+
+function buildJoints(arm) {
+  const host = $("joints-" + arm);
+  host.innerHTML = "";
+  for (let i = 1; i <= 6; i++) {
+    const row = document.createElement("div");
+    row.className = "joint";
+    row.innerHTML = `
+      <span class="lbl">关节${i}</span>
+      <button class="sq hold" title="按住连续负向" data-cont="-1" data-arm="${arm}" data-j="${i}">−</button>
+      <button class="sq hold" title="按住连续正向" data-cont="1" data-arm="${arm}" data-j="${i}">+</button>
+      <span class="actual" id="act-${arm}-${i}">--</span>`;
+    host.appendChild(row);
+  }
+}
+
+async function send(body, force = false) {
+  if (CONT.active) await stopContinuous();
+  if (BUSY && !force) { log("指令执行中，请稍候", "e"); return; }
+  BUSY = true;
+  document.querySelectorAll("button").forEach(b => { if (b.id !== "btnEstop") b.disabled = true; });
+  try {
+    const r = await api("/api/" + (body.path || ""), body.payload || {});
+    const note = r.note ? `（${r.note}）` : "";
+    log(`${body.text} 完成${note}`, "s");
+  } catch (e) {
+    log(`${body.text} 失败: ${e.message}`, "e");
+  } finally {
+    // 急停后解除执行锁：后端已立即发失能，其余动作可以重新操作
+    BUSY = false;
+    document.querySelectorAll("button").forEach(b => b.disabled = false);
+    refresh();
+  }
+}
+
+function fillInputs(d) {
+  for (const arm of ["arm1", "arm2"]) {
+    const a = d.arms[arm];
+    if (!a) continue;
+    const en = Array.isArray(a.enable) && a.enable.every(Boolean);
+    $("en" + arm.slice(-1)).textContent = en ? "已使能" : "失能";
+    $("en" + arm.slice(-1)).className = "badge " + (en ? "on" : "off");
+    $("ch" + arm.slice(-1)).textContent = a.channel || arm;
+    if (Array.isArray(a.angles)) {
+      ACTUAL[arm] = a.angles.map(Number);
+      a.angles.forEach((v, i) => {
+        $("act-" + arm + "-" + (i+1)).textContent = Number(v).toFixed(3) + "°";
+      });
+    }
+    const can = a.can || {};
+    $("status-" + arm).innerHTML =
+      `<b>控制模式:</b> ${a.ctrl_mode ?? "--"} &nbsp; <b>臂状态:</b> ${a.arm_status ?? "--"} &nbsp; ` +
+      `<b>运动:</b> ${a.motion_status === 0 ? "已到位" : (a.motion_status === 1 ? "未到位" : "--")} &nbsp; ` +
+      `<b>故障码:</b> ${a.err_code ?? "--"}<br>` +
+      `<b>CAN:</b> RX ${can.rx_packets ?? "--"} / TX ${can.tx_packets ?? "--"} / ` +
+      `ERR ${can.rx_errors ?? "--"}-${can.tx_errors ?? "--"}`;
+    if (arm === "arm1" && a.gripper) {
+      const g = a.gripper;
+      $("gripStatus").textContent =
+        `夹爪反馈: 行程 ${Number(g.val).toFixed(2)} mm  力矩 ${Number(g.effort).toFixed(3)} N·m  ` +
+        `状态 0x${Number(g.code).toString(16).toUpperCase().padStart(2,"0")}  模式 ${g.mode}`;
+      const gi = $("gripTarget");
+      if (document.activeElement !== gi) gi.value = Number(g.val).toFixed(0);
+    }
+  }
+  const c = d.continuous || {};
+  if (c.error && c.error !== LAST_CONT_ERROR) {
+    LAST_CONT_ERROR = c.error;
+    log(`后端连续点动异常：${c.error}`, "e");
+  } else if (!c.error) LAST_CONT_ERROR = "";
+  if (c.note && c.note !== LAST_CONT_NOTE) {
+    LAST_CONT_NOTE = c.note;
+    log(`连续点动提示：${c.note}`, "e");
+  } else if (!c.note) LAST_CONT_NOTE = "";
+  if (!CONT.active) {
+    if (c.active) setContState(`连续中 ${NAME[c.arm] || c.arm}轴${c.joint} ${c.direction > 0 ? "+" : "−"}（后端）`, true);
+    else setContState("连续待机", false);
+  }
+  updateDebugView();
+}
+
+async function refresh() {
+  try {
+    const d = await api("/api/status");
+    fillInputs(d);
+    $("connState").textContent = d.demo ? "已连接（模拟模式）" : "已连接";
+    $("connState").style.color = "#86efac";
+  } catch (e) {
+    $("connState").textContent = "连接失败: " + e.message;
+    $("connState").style.color = "#fca5a5";
+  }
+}
+
+function applyLimits(d) {
+  LIMITS = d.joint_limits;
+  buildJoints("arm1"); buildJoints("arm2");
+  const hard = Number(d.debug_max_step_ceiling) || 30;
+  const period = d.continuous_period_ms || 40;
+  $("dbgMaxStep").max = hard;
+  if (Number($("dbgMaxStep").value) > hard) $("dbgMaxStep").value = hard;
+  applyDebugCap(false);
+  log(`机械限位: ${JSON.stringify(LIMITS)}；连续 ${d.continuous_step_deg}°/${period}ms、` +
+      `普通单次上限 ${d.max_step_deg}°/调试默认 ${d.debug_max_step_default || d.debug_max_step_deg}°、` +
+      `调试硬上限 ${hard}°`, "s");
+}
+
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("button");
+  if (!b) return;
+  if (b.dataset.cont) return;               // 连续按钮只由 pointerdown 驱动
+  const arm = b.dataset.arm, act = b.dataset.act;
+  if (b.id === "btnConnect") { refresh().then(() => api("/api/limits").then(applyLimits)
+    .catch(e => log("读取限位失败: " + e.message, "e"))); return; }
+  if (b.id === "btnLimits") { api("/api/limits").then(applyLimits)
+    .catch(e => log(e.message, "e")); return; }
+  if (b.id === "btnEnableAll") return send({path:"enable", payload:{arm:"all"}, text:"两臂使能"});
+  if (b.id === "btnDisableAll") return send({path:"disable", payload:{arm:"all"}, text:"两臂失能"});
+  if (b.id === "btnZeroAll") return send({path:"zero", payload:{arm:"all"}, text:"两臂回零（分步）"});
+  if (b.id === "btnEstop") { stopContinuous(); return send({path:"estop", payload:{}, text:"急停"}, true); }
+
+  if ("dbgJog" in b.dataset || "dbgSet" in b.dataset) {
+    const cap = applyDebugCap(false);
+    const dbgArm = $("dbgArm").value, joint = Number($("dbgJoint").value);
+    const cur = Number((ACTUAL[dbgArm] || [])[joint - 1]);
+    if (!Number.isFinite(cur)) return log("暂无反馈角度，不能调试点动", "e");
+    let target, text;
+    if ("dbgJog" in b.dataset) {
+      const step = Math.min(cap, parseFloat($("dbgStep").value) || 10);
+      target = cur + Number(b.dataset.dbgJog) * step;
+      text = `${NAME[dbgArm]}轴${joint} 调试 ${b.dataset.dbgJog > 0 ? "+" : "−"}${step}°（上限 ${cap}°）`;
+    } else {
+      target = parseFloat($("dbgTarget").value);
+      if (Number.isNaN(target)) return log("请输入有效目标角度", "e");
+      text = `${NAME[dbgArm]}轴${joint} 调试设定 → ${target.toFixed(1)}°（上限 ${cap}°）`;
+    }
+    if (Math.abs(target - cur) > cap + 0.05) {
+      return log(`${NAME[dbgArm]}轴${joint} 从 ${cur.toFixed(1)}° 到 ${target.toFixed(1)}° 超过调试单次上限 ${cap}°，已拒绝`, "e");
+    }
+    return send({path:"joint", payload:{arm:dbgArm, joint, target, speed:+$("dbgSpeed").value, debug:true, max_step:cap}, text});
+  }
+
+  if (act === "zero") return send({path:"zero", payload:{arm}, text:`${NAME[arm]} 回零（分步）`});
+  if (act === "gripper") {
+    let payload = {arm:"arm1"};
+    if (b.dataset.extra) Object.assign(payload, JSON.parse(b.dataset.extra));
+    else payload.target_mm = parseFloat($("gripTarget").value);
+    return send({path:"gripper", payload, text:`臂1夹爪 ${b.textContent}`});
+  }
+  if (act) return send({path:act, payload:{arm}, text:`${NAME[arm]} ${b.textContent}`});
+});
+
+document.addEventListener("pointerdown", (ev) => {
+  const b = ev.target.closest("button[data-cont]");
+  if (!b) return;
+  ev.preventDefault();
+  if (BUSY) return log("指令执行中，请稍候", "e");
+  if (CONT.active) return;
+  startContinuous(b.dataset.arm, b.dataset.j, b.dataset.cont, b);
+});
+document.addEventListener("pointerup", () => stopContinuous());
+document.addEventListener("pointercancel", () => stopContinuous());
+window.addEventListener("blur", () => { if (CONT.active) stopContinuous(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden && CONT.active) stopContinuous(); });
+
+$("contSpeed").addEventListener("input", () => $("contSpeedVal").textContent = $("contSpeed").value + "%");
+$("dbgSpeed").addEventListener("input", () => $("dbgSpeedVal").textContent = $("dbgSpeed").value + "%");
+$("dbgArm").addEventListener("change", updateDebugView);
+$("dbgJoint").addEventListener("change", updateDebugView);
+$("dbgMaxStep").addEventListener("change", () => applyDebugCap());
+$("dbgStep").addEventListener("input", () => {
+  const max = Number($("dbgStep").max) || 10;
+  if (Number($("dbgStep").value) > max) $("dbgStep").value = max;
+});
+buildJoints("arm1"); buildJoints("arm2");
+applyDebugCap(false);
+updateDebugView();
+refresh();
+setInterval(refresh, 800);
+</script>
+</body>
+</html>

@@ -16,10 +16,10 @@ PIPER-X 机械臂通信单独测试（不经过上位机，不下载/安装任�
   macOS    interface=slcan      channel="/dev/ttyACM0"
 
 运行示例（PowerShell，在 dpg-hackson 根目录执行）：
-  python self_written/test_arm_comm.py
-  python self_written/test_arm_comm.py --raw-only --duration 3
-  python self_written/test_arm_comm.py --sdk-only --channel 0
-  python self_written/test_arm_comm.py --enable-test
+  python cli/arm/test_arm_comm.py
+  python cli/arm/test_arm_comm.py --raw-only --duration 3
+  python cli/arm/test_arm_comm.py --sdk-only --channel 0
+  python cli/arm/test_arm_comm.py --enable-test
 
 前置条件：
   - 完全退出松灵上位机（USB-CAN 设备同一时刻只能被一个程序占用）
@@ -97,10 +97,13 @@ def _find_sdk_root(args: argparse.Namespace):
     if args.sdk_dir:
         roots = [Path(args.sdk_dir)]
     else:
-        # 脚本位于 self_written/，官方 SDK 源码在上一级目录（piper_sdk/）
-        roots = [HERE / "piper_sdk", HERE.parent / "piper_sdk",
+        # 脚本位于 cli/arm/，官方 SDK 源码在仓库根（piper_sdk/）
+        REPO = HERE.parent.parent
+        roots = [HERE / "piper_sdk", HERE.parent / "piper_sdk", REPO / "piper_sdk",
                  HERE / "piper_sdk-main", HERE.parent / "piper_sdk-main",
-                 HERE / "piper_sdk-master", HERE.parent / "piper_sdk-master"]
+                 REPO / "piper_sdk-main",
+                 HERE / "piper_sdk-master", HERE.parent / "piper_sdk-master",
+                 REPO / "piper_sdk-master"]
     for r in roots:
         if not r.is_dir():
             continue

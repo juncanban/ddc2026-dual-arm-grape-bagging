@@ -26,11 +26,11 @@
   - 退出前把状态上报恢复为默认（关闭），并关闭监听。
 
 用法（仓库根目录执行）：
-  python self_written/read_finger_servo_status.py                    # 三指，10 轮
-  python self_written/read_finger_servo_status.py --rounds 0         # 一直读，Ctrl+C 退出
-  python self_written/read_finger_servo_status.py --with-rotation    # 加上旋转关节
-  python self_written/read_finger_servo_status.py --tactile          # 附带触觉读数
-  python self_written/read_finger_servo_status.py --csv log/finger.csv
+  python cli/hand/read_finger_servo_status.py                    # 三指，10 轮
+  python cli/hand/read_finger_servo_status.py --rounds 0         # 一直读，Ctrl+C 退出
+  python cli/hand/read_finger_servo_status.py --with-rotation    # 加上旋转关节
+  python cli/hand/read_finger_servo_status.py --tactile          # 附带触觉读数
+  python cli/hand/read_finger_servo_status.py --csv log/finger.csv
 """
 import argparse
 import csv
@@ -40,8 +40,8 @@ import platform
 import sys
 import time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SDK = os.path.join(ROOT, "vendor", "dexrobot", "dexhand_sdk_python")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # cli/hand -> 仓库根
+SDK = os.path.join(ROOT, "sdk", "dexrobot", "dexhand_sdk_python")
 sys.path.insert(0, SDK)
 
 # --------------------------------------------------------------------------
@@ -61,7 +61,7 @@ def _prepare_windows():
     os.add_dll_directory(win)
     if os.path.isdir(os.path.join(win, "kerneldlls")):
         os.add_dll_directory(os.path.join(win, "kerneldlls"))
-    latest = os.path.join(ROOT, "vendor", "dexrobot", "dexhand_sdk_cpp",
+    latest = os.path.join(ROOT, "sdk", "dexrobot", "dexhand_sdk_cpp",
                           "lib", "windows", "dexhand.dll")
     if os.path.exists(latest):
         os.add_dll_directory(os.path.dirname(latest))

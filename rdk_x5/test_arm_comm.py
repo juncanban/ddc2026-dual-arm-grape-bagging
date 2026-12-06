@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-PIPER-X 机械臂通信单独测试 —— RDK X5 迁移版（Ubuntu 22.04 + SocketCAN）
+PIPER-X 机械臂通信单独测试 —— RDK X5 迁移版（jim-hand / SocketCAN）
 
 基于官方 piper_sdk（已在本目录 piper_sdk/ 内，脚本自动加入 sys.path）：
   RAW CAN 层 : python-can 直接被动监听总线，统计反馈帧 ID 与频率（只读，不发帧）
@@ -11,15 +11,15 @@ PIPER-X 机械臂通信单独测试 —— RDK X5 迁移版（Ubuntu 22.04 + Soc
   第 3 章  CAN_H(黄)/CAN_L(蓝) 接 USB-CAN 模块
   第 6 章  CAN 2.0B、波特率 1000K、MOTOROLA(MSB) 格式
 接口默认值（RDK X5）：
-  interface=socketcan  channel="can0"   （1 Mbps 经典 CAN，禁止 fd on）
-  用 ./rdk_x5/deploy.sh can 激活；多接口时用 --channel can_piper 指定
+  interface=socketcan  channel="can_arm1"   （第一臂，按 USB 序列号固定）
+  第二臂显式 --channel can_arm2；can0 是板载 SPI CAN，勿用
+  1 Mbps 经典 CAN，禁止 fd on；用 ./rdk_x5/deploy.sh can 激活
 
 运行示例（RDK X5 板端，工作目录 ~/piper_test/）：
-  ./rdk_x5/deploy.sh all                          # 一键装依赖+激活CAN+自检
-  python3 rdk_x5/test_arm_comm.py
-  python3 rdk_x5/test_arm_comm.py --raw-only --duration 3
-  python3 rdk_x5/test_arm_comm.py --sdk-only --channel can0
-  python3 rdk_x5/test_arm_comm.py --enable-test
+  python3 rdk_x5/test_arm_comm.py --channel can_arm1
+  python3 rdk_x5/test_arm_comm.py --raw-only --duration 3 --channel can_arm2
+  python3 rdk_x5/test_arm_comm.py --sdk-only --channel can_arm1
+  python3 rdk_x5/test_arm_comm.py --enable-test --channel can_arm1
 
 前置条件：
   - 完全退出松灵上位机（USB-CAN 设备同一时刻只能被一个程序占用）
@@ -50,8 +50,8 @@ def _fix_console() -> None:
 
 
 def _default_iface():
-    # RDK X5: Ubuntu 22.04 原生 SocketCAN；接口名可用 --channel 覆盖
-    return "socketcan", "can0"
+    # RDK X5: 按 USB 序列号固定的第一臂接口；第二臂显式 --channel can_arm2
+    return "socketcan", "can_arm1"
 
 
 def parse_args() -> argparse.Namespace:
@@ -61,7 +61,7 @@ def parse_args() -> argparse.Namespace:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument("--interface", default=iface, help="python-can 接口名（RDK X5 固定 socketcan）")
-    p.add_argument("--channel", default=channel, help="SocketCAN 接口名（can0 / can_piper）")
+    p.add_argument("--channel", default=channel, help="SocketCAN 固定接口名（can_arm1 / can_arm2）")
     p.add_argument("--bitrate", type=int, default=BITRATE_DEFAULT, help="CAN 波特率")
     p.add_argument("--duration", type=float, default=5.0, help="每层测试的采样时长（秒）")
     p.add_argument("--sdk-dir", default="", help="piper_sdk 源码根目录（留空则自动在本目录查找）")
@@ -91,10 +91,13 @@ def _find_sdk_root(args: argparse.Namespace):
     if args.sdk_dir:
         roots = [Path(args.sdk_dir)]
     else:
-        # 脚本位于 rdk_x5/，官方 SDK 源码在上一级目录（piper_sdk/）
-        roots = [HERE / "piper_sdk", HERE.parent / "piper_sdk",
+        # 脚本位于 rdk_x5/，官方 SDK 源码在 ~/piper_test/sdk/piper_sdk/（可用 --sdk-dir 指定）
+        REPO = HERE.parent.parent
+        roots = [HERE / "piper_sdk", HERE.parent / "piper_sdk", REPO / "piper_sdk",
                  HERE / "piper_sdk-main", HERE.parent / "piper_sdk-main",
-                 HERE / "piper_sdk-master", HERE.parent / "piper_sdk-master"]
+                 REPO / "piper_sdk-main",
+                 HERE / "piper_sdk-master", HERE.parent / "piper_sdk-master",
+                 REPO / "piper_sdk-master"]
     for r in roots:
         if not r.is_dir():
             continue
@@ -154,9 +157,9 @@ def raw_can_test(args: argparse.Namespace) -> bool:
         print(f"[FAIL] 打开 CAN 接口失败：{type(last_error).__name__}: {last_error}")
         print("  排查建议：")
         print("   - 执行 ./rdk_x5/deploy.sh can 激活 CAN（1 Mbps 经典帧，禁止 fd on）")
-        print("   - ip -details link show can0 确认 state UP / bitrate 1000000")
+        print("   - ip -details link show can_arm1 确认 state UP / bitrate 1000000")
         print("   - 确认机械臂 24V 上电、CAN_H/CAN_L 接线与两端 120Ω 终端电阻")
-        print("   - interface 名称不对时用 --channel can_piper 指定")
+        print("   - 接口名按 udev 规则固定；确认 99-piper-can.rules 已生效")
         return False
     print(f"[OK] 已打开 {args.interface}:{args.channel}，开始被动监听 {args.duration} 秒 ...")
 
@@ -258,9 +261,9 @@ def sdk_test(args: argparse.Namespace, sdk) -> bool:
     except Exception as e:
         print(f"[FAIL] piper_sdk 连接失败：{type(e).__name__}: {e}")
         print("  排查建议：")
-        print("   - 执行 ./rdk_x5/deploy.sh can 激活 CAN 后重试")
-        print("   - 检查 SDK 源码：ls ../piper_sdk/piper_sdk/__init__.py")
-        print("   - 板载 CAN FD 需加载 m_can/tcan4x5x，且不要开启 fd on")
+        print("   - 执行 ./rdk_x5/deploy.sh can 激活 CAN 后重试（勿用 can_activate.sh）")
+        print("   - 检查 SDK 源码：ls ~/piper_test/sdk/piper_sdk/piper_sdk/__init__.py")
+        print("   - 接口名用 can_arm1 / can_arm2，不要写 can0 / can1 / can2 / can_piper")
         return False
 
     count = 0

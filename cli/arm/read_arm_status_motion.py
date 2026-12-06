@@ -22,13 +22,13 @@ PiPER-X 关节「状态 + 运动」联合读取测试（复用同目录 read_joi
 本脚本只读取状态、开关周期反馈，不使能、不运动。默认退出时关闭周期反馈恢复原状。
 
 用法（PowerShell，当前目录为 dpg-hackson 根目录，先退出松灵上位机）：
-    python self_written/read_arm_status_motion.py                  # 单次读取两个窗口
-    python self_written/read_arm_status_motion.py --watch         # 连续刷新（Ctrl+C 退出）
-    python self_written/read_arm_status_motion.py --watch --json  # JSON Lines，便于接 OPC UA
-    python self_written/read_arm_status_motion.py --demo          # 无需硬件，验证显示
-    python self_written/read_arm_status_motion.py --no-enable     # 不发开启指令，只被动监听
-    python self_written/read_arm_status_motion.py --keep-feedback # 退出后保持周期反馈开启
-    python self_written/read_arm_status_motion.py --channel 1     # 换 USB-CAN 设备索引
+    python cli/arm/read_arm_status_motion.py                  # 单次读取两个窗口
+    python cli/arm/read_arm_status_motion.py --watch         # 连续刷新（Ctrl+C 退出）
+    python cli/arm/read_arm_status_motion.py --watch --json  # JSON Lines，便于接 OPC UA
+    python cli/arm/read_arm_status_motion.py --demo          # 无需硬件，验证显示
+    python cli/arm/read_arm_status_motion.py --no-enable     # 不发开启指令，只被动监听
+    python cli/arm/read_arm_status_motion.py --keep-feedback # 退出后保持周期反馈开启
+    python cli/arm/read_arm_status_motion.py --channel 1     # 换 USB-CAN 设备索引
 """
 import argparse
 import json

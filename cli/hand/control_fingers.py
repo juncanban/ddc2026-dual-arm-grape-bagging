@@ -86,16 +86,19 @@
       KeyboardInterrupt —— 已单独处理为「急停后退出」。
 
 安全边界：
-  - 启动时不发任何运动指令；必须先按 e 上使能，1/2/3/4 才会动。
+  - **每次启动默认强制「清故障 + 回官方初始姿态」**（会真实动作，约 3 s）；
+    用 --no-startup-home 可跳过（例外：旋转关节卡死、只想读状态时）。
+  - 启动复位之后的点动仍必须先按 e 上使能，1/2/3/4 才会动。
   - 目标角度在软件侧夹紧到 [0, 上限]，到限位时拒绝并提示。
   - 每次点动后回读实际角度，偏差过大给出告警。
   - 退出（q）先回官方初始姿态再下使能；ESC/Ctrl+C 走零力矩兜底。
 
 用法（仓库根目录执行）：
-  python self_written/control_fingers.py
-  python self_written/control_fingers.py --step 2            # 每次 2°
-  python self_written/control_fingers.py --keys "e,1,1,s,0,d,q"   # 非交互回放，便于复现测试
-  python self_written/control_fingers.py --csv log/ctrl.csv  # 记录每条指令与电流峰值
+  python cli/hand/control_fingers.py
+  python cli/hand/control_fingers.py --step 2            # 每次 2°
+  python cli/hand/control_fingers.py --no-startup-home    # 例外：跳过启动强制复位
+  python cli/hand/control_fingers.py --keys "e,1,1,s,0,d,q"   # 非交互回放，便于复现测试
+  python cli/hand/control_fingers.py --csv log/ctrl.csv  # 记录每条指令与电流峰值
 """
 import argparse
 import csv
@@ -105,8 +108,12 @@ import platform
 import sys
 import time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SDK = os.path.join(ROOT, "vendor", "dexrobot", "dexhand_sdk_python")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # cli/hand -> 仓库根
+# SDK 目录：仓库 sdk/dexrobot/（内含 dexhand_sdk_python、dexhand_sdk_cpp）
+SDK_BASE = os.path.join(ROOT, "sdk", "dexrobot")
+if not os.path.isdir(os.path.join(SDK_BASE, "dexhand_sdk_python")):
+    SDK_BASE = os.path.join(ROOT, "sdk", "dexrobot")  # 兼容仓库内 vendor 旧布局
+SDK = os.path.join(SDK_BASE, "dexhand_sdk_python")
 sys.path.insert(0, SDK)
 
 SYSTEM = platform.system()
@@ -118,8 +125,7 @@ def _prepare_windows():
     os.add_dll_directory(win)
     if os.path.isdir(os.path.join(win, "kerneldlls")):
         os.add_dll_directory(os.path.join(win, "kerneldlls"))
-    latest = os.path.join(ROOT, "vendor", "dexrobot", "dexhand_sdk_cpp",
-                          "lib", "windows", "dexhand.dll")
+    latest = os.path.join(SDK_BASE, "dexhand_sdk_cpp", "lib", "windows", "dexhand.dll")
     if os.path.exists(latest):
         os.add_dll_directory(os.path.dirname(latest))
         kd = os.path.join(os.path.dirname(latest), "kerneldlls")
@@ -186,6 +192,8 @@ HELP = """
   ESC            零力矩兜底后退出                  Ctrl+C  急停后退出
 
 重要：
+  * 每次启动已自动强制清错 3 轮 + reset_joints 回官方初始姿态（手指会动），
+    之后才能按 e 点动；要跳过加 --no-startup-home。
   * 零位不是「各关节 0°」：官方初始位置是手指 0~1° + **旋转关节 20°**。
     旋转关节发 0° 会把手指转过去贴在一起（你照片里指2/指3 并拢就是这个原因）。
   * 上使能必须真实微动才进入保持：只发「目标=当前角度」驱动不出力（手指仍可掰动）；
@@ -613,6 +621,56 @@ class Hand:
         if not quiet:
             print("    ✓ 已发送清错指令")
 
+    def startup_reset(self):
+        """每次启动强制：清故障 -> 回官方初始姿态（零位）-> 复查。
+
+        与 home() 的区别：不受 enabled 门禁限制、不需要先按 e，且清错是
+        「强制多轮」（不检查当前是否有故障），确保上一次运行残留的故障
+        （尤其堵转 0x08）不会让固件忽略后续控制指令。
+        回零位按项目定义采用官方 reset_joints（手指 0~1°、旋转关节 20°），
+        不是 z 的「全发 0°」——后者会让手指贴在一起互顶堵转。
+        """
+        print("\n" + "=" * 64)
+        print("[启动强制复位] 即将自动清故障 + 回官方初始姿态，手指会动作")
+        print("=" * 64, flush=True)
+        # 1) 强制多轮清错：故障状态下固件会忽略控制指令（见 enable() 注释）
+        for rnd in range(3):
+            try:
+                self.clear_error(quiet=True)
+            except Exception as exc:  # noqa: BLE001
+                print("    ! 第 %d 轮清错失败: %s" % (rnd + 1, exc))
+            time.sleep(0.2)
+        print("    ✓ 已强制清错 3 轮（不检查原故障状态）")
+        # 2) 回官方初始姿态（真正的零位）
+        try:
+            print("    -> 官方 reset_joints（固件初始位置：手指 0~1°、旋转关节 20°）...")
+            self.h.reset_joints(self.dev)
+            time.sleep(2.5)
+            print("    ✓ 已回到官方初始姿态")
+        except Exception as exc:  # noqa: BLE001
+            print("    !! reset_joints 失败: %s" % exc)
+            print("       后续点动可能基于错误目标角度，建议 24V 断电等 5 s 重启后再试")
+        # 3) 回零过程可能触发新故障，再清一轮并同步内部目标角度
+        try:
+            self.clear_error(quiet=True)
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.1)
+        self.resync()
+        # 4) 复查四关节故障码
+        bad = {}
+        for fid in FINGERS:
+            err = self.snap(fid)["err"]
+            if err not in (None, 0):
+                bad[fid] = err
+        if bad:
+            print("    !! 复位后仍有故障：%s" % ", ".join(
+                "%s=%s(%s)" % (NAME[f], e, decode_err(e)) for f, e in bad.items()))
+            print("       按 c 再清错 / f 强制释放；仍不行则 24V 断电等 5 s 重启")
+        else:
+            print("    ✓ 四关节故障码全 0，可开始点动（先按 e 上使能）")
+        self._last_cmd = time.time()
+
     def close(self):
         # 兜底：退出时默认把四关节打到零力矩，避免「脚本关了手还锁着」
         if not getattr(self.args, "keep_hold", False):
@@ -671,7 +729,9 @@ def main():
                     help="关闭自动急停（故障/超温/超流时不再自动零力矩）")
     ap.add_argument("--keep-hold", action="store_true",
                     help="退出时不发零力矩，保留驱动保持状态（默认退出会零力矩兜底）")
-    ap.set_defaults(auto_estop=True)
+    ap.add_argument("--no-startup-home", dest="startup_home", action="store_false",
+                    help="跳过启动时的强制清错+回官方初始姿态（默认每次启动都执行）")
+    ap.set_defaults(auto_estop=True, startup_home=True)
     ap.add_argument("--keys", default=None,
                     help='非交互回放，如 "e,1,1,s,0,d,q"（逗号分隔，q 结束）')
     ap.add_argument("--gap", type=float, default=0.6, help="--keys 回放时按键间隔秒")
@@ -681,7 +741,6 @@ def main():
 
     hand = Hand(args)
     print(HELP.format(step="%g" % args.step))
-    hand.status("启动状态（未发任何运动指令）")
     print("\n常用操作速查：")
     print("  e 上使能   d 手动下使能   空格/x 急停   f 强制释放")
     print("  0 回官方初始姿态（手指 0~1°、旋转关节 20°）   z 全部发 0°（慎用）")
@@ -693,6 +752,13 @@ def main():
     scripted = [k.strip() for k in args.keys.split(",")] if args.keys else None
     last_cmd = 0.0
     try:
+        # 放在 try 内：若复位过程抛异常，finally 仍会对四关节发零力矩兜底
+        if args.startup_home:
+            hand.startup_reset()
+            hand.status("启动强制复位后的状态")
+        else:
+            print("\n[启动] --no-startup-home：跳过强制清错/回零（本次启动不发任何运动指令）")
+            hand.status("启动状态（未发任何运动指令）")
         while True:
             if scripted is not None:
                 if not scripted:
