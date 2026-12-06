@@ -1,2 +1,18 @@
 *.patch
 *.diff
+
+# 第三方官方 SDK / 仿真模型（体积较大，单独维护，不纳入本仓库版本管理）
+vendor/
+
+# 厂商资料与固件（第三方手册、固件 bin、产品介绍 PDF，不入库）
+hand/
+DexHand021 S三指灵巧手产品介绍.pdf
+
+# 运行期日志与本地产物
+log/
+tmp/
+__pycache__/
+*.pyc
+
+# WorkBuddy 工作区数据（会话记录 / 记忆，不入库）
+.workbuddy/

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-PiPER-X 关节「状态 + 运动」联合读取测试（复用同目录 read_joint_status.py 的状态部分）。
+PiPER-X 关节「状态 + 运动」联合读取测试（复用同目录 read_joint_status.py 的状态部分（RDK X5 迁移版））。
 
 两个上位机窗口的数据来源：
 
@@ -21,14 +21,14 @@ PiPER-X 关节「状态 + 运动」联合读取测试（复用同目录 read_joi
 
 本脚本只读取状态、开关周期反馈，不使能、不运动。默认退出时关闭周期反馈恢复原状。
 
-用法（PowerShell，当前目录为 dpg-hackson，先退出松灵上位机）：
-    python .\\read_arm_status_motion.py                  # 单次读取两个窗口
-    python .\\read_arm_status_motion.py --watch         # 连续刷新（Ctrl+C 退出）
-    python .\\read_arm_status_motion.py --watch --json  # JSON Lines，便于接 OPC UA
-    python .\\read_arm_status_motion.py --demo          # 无需硬件，验证显示
-    python .\\read_arm_status_motion.py --no-enable     # 不发开启指令，只被动监听
-    python .\\read_arm_status_motion.py --keep-feedback # 退出后保持周期反馈开启
-    python .\\read_arm_status_motion.py --channel 1     # 换 USB-CAN 设备索引
+用法（RDK X5 / bash，工作目录 ~/piper_test/，先退出松灵上位机）：
+    python3 rdk_x5/read_arm_status_motion.py                  # 单次读取两个窗口
+    python3 rdk_x5/read_arm_status_motion.py --watch         # 连续刷新（Ctrl+C 退出）
+    python3 rdk_x5/read_arm_status_motion.py --watch --json  # JSON Lines，便于接 OPC UA
+    python3 rdk_x5/read_arm_status_motion.py --demo          # 无需硬件，验证显示
+    python3 rdk_x5/read_arm_status_motion.py --no-enable     # 不发开启指令，只被动监听
+    python3 rdk_x5/read_arm_status_motion.py --keep-feedback # 退出后保持周期反馈开启
+    python3 rdk_x5/read_arm_status_motion.py --channel 1     # 换 USB-CAN 设备索引
 """
 import argparse
 import json
@@ -57,8 +57,8 @@ def parse_args() -> argparse.Namespace:
         description="读取 PiPER-X 关节状态 + 关节运动参数（只读，不使能、不运动）",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p.add_argument("--interface", default=iface, help="python-can 接口名")
-    p.add_argument("--channel", default=channel, help="CAN 通道 / 设备索引")
+    p.add_argument("--interface", default=iface, help="python-can 接口名（RDK X5 固定 socketcan）")
+    p.add_argument("--channel", default=channel, help="SocketCAN 接口名（can0 / can_piper）")
     p.add_argument("--bitrate", type=int, default=base.BITRATE_DEFAULT, help="CAN 波特率")
     p.add_argument("--sdk-dir", default="", help="piper_sdk 源码根目录（留空则自动查找）")
     p.add_argument("--watch", action="store_true", help="连续刷新，默认只读取一次")

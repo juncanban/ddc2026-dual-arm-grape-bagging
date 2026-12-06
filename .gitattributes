@@ -1,0 +1,5 @@
+# Windows 开发机 core.autocrlf=true 时，保证板端脚本 checkout 后仍是 LF
+# 否则 deploy.sh 在 RDK X5 上会报 bad interpreter: /bin/bash^M
+rdk_x5/*.sh text eol=lf
+rdk_x5/*.py text eol=lf
+rdk_x5/*.md text eol=lf
