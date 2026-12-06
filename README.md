@@ -8,6 +8,7 @@
 | --- | --- |
 | `self_written/` | **自研程序**：机械臂通信/使能/回零/单轴点动测试与状态读取脚本（4 个 `.py`，从仓库根目录执行 `python self_written/xxx.py`） |
 | `rdk_x5/` | **RDK X5 迁移版**：4 个 Linux 版程序 + `migrate.py`（生成）+ `deploy.sh`（板端一键部署）+ `README.md`（迁移原理与详细步骤） |
+| `rdk_x5/USB-CAN绑定说明.md` | **双 USB-CAN 端口与接口绑定说明**：USB 端口 / 序列号 ↔ 机械臂 ↔ `can_arm1`·`can_arm2` 映射、udev 规则全文、验证与每次动手前的预检命令 |
 | `docs/` | **产品手册**（`PiPER-X产品手册.md`）及 70 张配图，已完全本地化，可离线阅读 |
 | `piper_sdk/` | PiPER 机械臂 Python SDK（GitHub `agilexrobotics/piper_sdk`，分支 `master`） |
 | `piper_ros/` | PiPER ROS 2 Humble 接口（GitHub `agilexrobotics/piper_ros`，分支 `humble`） |

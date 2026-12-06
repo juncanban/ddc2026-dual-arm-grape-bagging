@@ -1,5 +1,9 @@
 # RDK X5 迁移说明
 
+> **更新提示（2026-12-06）**：双机械臂场景已改为按 USB 序列号固定命名，接口统一为 `can_arm1` / `can_arm2`。
+> 本文及 `deploy.sh` 中提到的 `can_piper` / `can_activate.sh` / `deploy.sh can usb` 方案**已弃用**（会与固定命名冲突，且两路同时存在时会报「CAN 模块数量≠1」）。
+> USB 端口映射、udev 规则与验证方法见 [`USB-CAN绑定说明.md`](USB-CAN绑定说明.md)。
+
 本目录（`dpg-hackson/rdk_x5/`）存放 **RDK X5 / Ubuntu 22.04 / ARM64 + SocketCAN** 专用迁移版程序。
 开发版（Windows）在 `../self_written/`，官方 SDK 源码在 `../piper_sdk/`，两者均未修改。
 
@@ -11,7 +15,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `test_enable_toggle.py` | 使能/失能翻转（回车）、回零（z）、1~6 轴各转 5° |
+| `test_enable_toggle.py` | 使能/失能翻转（回车）、回零（z）、1~6 轴各转 5°、夹爪张开/关闭（g/o/c）、现场快照（d）、10 Hz 事件驱动状态监测 |
 | `test_arm_comm.py` | RAW CAN / SDK 反馈通信自检 |
 | `read_joint_status.py` | 六个关节状态读取 |
 | `read_arm_status_motion.py` | 状态 + 运动参数联合读取（依赖同目录 `read_joint_status.py`） |
@@ -138,6 +142,7 @@ chmod +x rdk_x5/deploy.sh
 `all` 各步：
 1. `install`：装 `python3-venv / can-utils / ethtool / iproute2`，建 `rdk_x5/.venv`，优先用 `wheels/` 离线装 `python-can==4.6.1` + `typing_extensions`，把 SDK 自带 `.sh` 的 CRLF 转成 LF，验证 `import piper_sdk`。
 2. `can`：默认板载 CAN FD（`modprobe can/can_raw/m_can` + `insmod tcan4x5x` → `ip link ... bitrate 1000000 restart-ms 100` → `up`、`txqueuelen 1000`），**不开 `fd on`**（PiPER 用经典 CAN 2.0B 帧）。
+   `CAN_SOURCE=usb`（随臂 USB-CAN 模块）时改为：先 `modprobe can/can_raw/gs_usb`（SDK 的 `can_activate.sh` 里 `modprobe gs_usb` 是注释掉的，必须由 `deploy.sh` 先加载），再调 `find_all_can_port.sh` + `can_activate.sh <CAN_IFACE> 1000000 [USB_PORT]`。
 3. `check`：核对 `state UP` / `bitrate 1000000` / 无 `fd on`，`timeout 3 candump -n 10` 看约 200Hz 反馈帧（0x2A1~0x2A8 / 0x251~0x256），验证依赖与 SDK 导入。
 4. `run`：带 `--interface socketcan --channel can0` 启动交互程序，自动设 `LANG=C.UTF-8`、`PYTHONPATH`。
 
@@ -153,7 +158,24 @@ CAN_SOURCE=usb ./rdk_x5/deploy.sh can        # 或 ./rdk_x5/deploy.sh can usb（
 若板载 `can0` 与 USB 模块同时存在，官方 `can_activate.sh` 会因「接口数≠1」报错：先 `bash ~/piper_test/piper_sdk/piper_sdk/find_all_can_port.sh` 查 USB 地址，再用 `USB_PORT="1-1:1.0" CAN_SOURCE=usb ./rdk_x5/deploy.sh can`。
 
 ### 5. 交互与验证
-- **回车** = 上使能 / 再按 = 下使能；**z** = 回零；**1~6** = 对应轴转 5°（正方向不可达自动改负方向并标注）；**q** = 退出（自动失能）
+- **回车** = 上使能 / 再按 = 下使能；**z** = 回零；**1~6** = 对应轴转 5°（正方向不可达自动改负方向并标注）；**g** = 夹爪张开/关闭 10 mm（优先张开，不可达自动改关闭并标注）；**o** = 夹爪完全张开（70 mm）；**c** = 夹爪完全关闭（0 mm）；**d** = 立即打印现场快照；**q** = 退出（自动失能 + 夹爪安全下电）
+- 夹爪由 CAN `0x159` 独立控制（行程模式 + 夹爪使能），**不要求 6 轴已上使能**；反馈来自 `0x2A8`
+- 夹爪行程范围 0~70 mm（SDK `gripper_range=[0.0, 0.07]` m），力矩默认 1000 = 1 N·m
+- 夹爪指令防堆积：`0x159` 发送间隔 50 ms、最长连发 1.5 s，**到位立即停发**，并在事件里记录实际发送帧数
+- 退出时若本会话驱动过夹爪，会先发 `GripperCtrl(当前行程, 0, 0x00=失能)` 安全下电；加 `--keep-gripper` 可跳过
+
+### 6. 状态监测（排查「6 轴突然全部失能」用）
+程序启动后有一个 10 Hz 后台线程**只读**采样整机状态，**只在状态变化 / 异常时**打印一行（不是流水账）：
+
+| 输出 | 含义 |
+| --- | --- |
+| `[MON +xx.xxs] 状态变化 \| 字段: 旧 -> 新` | 关键字段变化：ctrl_mode / arm_status / mode_feed / err_code / 使能位 / 6 轴驱动状态码 / 通信异常位 / 角度超限位 / 夹爪状态码 |
+| `[ALERT +xx.xxs] ...` | 异常：arm_status≠0、err_code≠0、轴/夹爪驱动故障位、**非预期失能**、**CAN 收帧停滞 ≥0.5 s**、CAN 错误/丢包计数增长 |
+| `[DUMP +xx.xxs] 现场快照` | 告警触发或按 `d` 键时打印：0x2A1 全字段 + 故障码位解码 + 6 轴 `foc_status_code` 解码 + 夹爪 + `/sys/class/net/<can>/statistics` + 最近 20 条指令事件 |
+
+- 故障码**不锁存**：机械臂失能/掉电后回读 `err_code` 往往是 0，所以必须靠运行时监测抓现场
+- 建议带日志跑：`python3 rdk_x5/test_enable_toggle.py --channel can_piper --log-file /root/piper_test/mon.log`
+- 判读要点：`arm_status=0x05 关节通信异常` / `err_code` 高字节 bit0-5 = 轴 1~6 通信异常 → 多半是 CAN 链路（USB-CAN 掉线重枚举、接触不良、终端电阻）；配合 `[ALERT] CAN 收帧停滞` 与 `dmesg | grep -i usb` 一起看
 - 无硬件验证显示：`python3 rdk_x5/read_joint_status.py --demo`、`python3 rdk_x5/read_arm_status_motion.py --demo`
 - 只读通信自检：`python3 rdk_x5/test_arm_comm.py --raw-only --duration 3`
 - 退出后机械臂应可徒手掰动（说明已下使能）；`ip -details -s link show can0` 看总线错误计数
@@ -163,12 +185,16 @@ CAN_SOURCE=usb ./rdk_x5/deploy.sh can        # 或 ./rdk_x5/deploy.sh can usb（
 | 现象 | 处理 |
 | --- | --- |
 | `can0: No such device` | 板载 CAN 需 `modprobe m_can` + `insmod tcan4x5x.ko`；或改 `CAN_SOURCE=usb` |
+| USB 模式看不到 can 接口 | `sudo modprobe gs_usb`（`deploy.sh can usb` 已自动执行）；再 `lsusb` / `ip -br link show type can` 确认模块在位 |
+| `can_activate.sh` 报「CAN 模块数量≠1」 | 板载 can0 与 USB 模块同时存在：先 `bash ~/piper_test/piper_sdk/piper_sdk/find_all_can_port.sh` 查 USB 地址，再 `USB_PORT="1-1:1.0" CAN_IFACE=can_piper CAN_SOURCE=usb ./rdk_x5/deploy.sh can` |
 | `candump` 无帧 | 24V 供电、CAN_H/CAN_L 是否接反、两端 120Ω、机械臂是否处于 CAN 模式 |
 | `bad interpreter: /bin/sh^M` | `./rdk_x5/deploy.sh install` 已自动修；手动 `sed -i 's/\r$//' ~/piper_test/piper_sdk/piper_sdk/*.sh` |
 | 中文日志乱码 | 脚本已设 `LANG=C.UTF-8 PYTHONIOENCODING=utf-8` |
 | `No module named piper_sdk` | 确认 `~/piper_test/piper_sdk/piper_sdk/__init__.py` 存在，或用 `--sdk-dir` 指定 |
 | 接口名漂移 | 用 `can_activate.sh` 固定为 `can_piper`，再 `CAN_IFACE=can_piper ./rdk_x5/deploy.sh all` |
 | 退出后仍带力 | `q` / Ctrl+C / SSH 断连 / SIGTERM 都会走自动失能；真异常请急停断电 |
+| 6 轴突然全部失能 | 打开监测看 `[ALERT]`：`arm_status=0x05` / `err_code` 高字节=通信异常 → 查 USB-CAN（`dmesg \| grep -i usb`、`lsusb`、换直插口/短线、独立 5V 供电）；`arm_status=0x07`=碰撞、0x01=急停、0x06=抱闸未打开 |
+| 夹爪不动 / 指令堆积 | 夹爪 `0x159` 已改为 50 ms 间隔 + 到位停发；`[CMD]` 事件里能看到实际发送帧数 |
 
 ## 验证状态
 
