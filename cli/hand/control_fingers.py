@@ -108,11 +108,18 @@ import platform
 import sys
 import time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # cli/hand -> 仓库根
-# SDK 目录：仓库 sdk/dexrobot/（内含 dexhand_sdk_python、dexhand_sdk_cpp）
-SDK_BASE = os.path.join(ROOT, "sdk", "dexrobot")
-if not os.path.isdir(os.path.join(SDK_BASE, "dexhand_sdk_python")):
-    SDK_BASE = os.path.join(ROOT, "sdk", "dexrobot")  # 兼容仓库内 vendor 旧布局
+_HERE = os.path.dirname(os.path.abspath(__file__))  # 本地=cli/hand，板端=cli（平铺）
+def _find_sdk_base():
+    """从脚本位置向上逐级找 sdk/dexrobot/dexhand_sdk_python/dexhand，兼容
+    开发机 cli/hand/ 与板端 ~/piper_test/cli/（平铺）两种布局。"""
+    d = _HERE
+    for _ in range(5):
+        cand = os.path.join(d, "sdk", "dexrobot")
+        if os.path.isdir(os.path.join(cand, "dexhand_sdk_python", "dexhand")):
+            return d, cand
+        d = os.path.dirname(d)
+    return _HERE, os.path.join(_HERE, "sdk", "dexrobot")  # 兜底：保持旧行为
+ROOT, SDK_BASE = _find_sdk_base()  # ROOT 仓库根（用于相对路径打印）
 SDK = os.path.join(SDK_BASE, "dexhand_sdk_python")
 sys.path.insert(0, SDK)
 
@@ -149,12 +156,19 @@ def _prepare_linux():
     return os.path.join(libdir, "libdexhand.so")
 
 
+_LINUX_LIB = None
+if SYSTEM == "Windows":
+    _latest = _prepare_windows()
+else:
+    # 必须在 import dexhand 之前准备依赖：运行时改 LD_LIBRARY_PATH 对已启动进程
+    # 的 dlopen 无效，只能靠 CDLL(RTLD_GLOBAL) 预加载让 soname 命中
+    _LINUX_LIB = _prepare_linux()
+
 import dexhand.dexhand as _dh  # noqa: E402
 from dexhand import DexHand021S  # noqa: E402
 from dexhand.dexhand import AdapterType  # noqa: E402
 
 if SYSTEM == "Windows":
-    _latest = _prepare_windows()
     if os.path.exists(_latest):
         from ctypes import CDLL
         _dh.LibDexHand = CDLL(_latest)
@@ -162,7 +176,7 @@ if SYSTEM == "Windows":
     else:
         LIB_INFO["lib"] = "dexhand_sdk_python/cpp/sdk/lib/windows/dexhand.dll (旧版)"
 else:
-    LIB_INFO["lib"] = os.path.relpath(_prepare_linux(), ROOT)
+    LIB_INFO["lib"] = os.path.relpath(_LINUX_LIB, ROOT)
 
 # ---------------- 控制模式（SDK 值 = 手册值 | 0x40）----------------
 MODE_JOINT_POS = 0x44   # 关节位置模式：目标 = 角度 × 10

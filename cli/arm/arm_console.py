@@ -32,6 +32,9 @@
   tN X  轴N 直发到绝对 X°（其余轴保持）
   o  夹爪张开    c  夹爪闭合    f X  夹爪行程到 X mm（f X E 指定力矩）    fz  夹爪当前位置设为 0 点
   sa 选择/切换臂（1=arm1 / 2=arm2 / b=两臂）
+  hn 灵巧手单动作（三指各 +10°、旋转关节 +5°，仅臂2）
+  hz 灵巧手回零（分段回零位，仅臂2）
+  hs 灵巧手状态（角度/电流/温度/故障，仅臂2）
   step X  设置默认步长（默认 5°，范围 0.5~30）
   w  把当前工作位置目标写入 workspace.json    l  重新加载 workspace.json
   h  帮助
@@ -474,7 +477,101 @@ HELP = """  e 上使能 | d 下失能 | s 状态 | z 回零(SDK) | g 去工作�
   1~6 该轴+step | N+ / N- ±step | N+X / N-X ±X度 | tN X 轴N到绝对X°
   o 夹爪张开 | c 夹爪闭合 | f X 夹爪行程到X mm (f X E 指定力矩) | fz 夹爪设0点
   sa 选择/切换臂(1/2/b) | step X 改步长 | w 存工作位置 | l 重载 | h 帮助
+  hn 灵巧手单动作(三指+10°,旋转+5°,仅臂2) | hz 灵巧手回零(分段) | hs 灵巧手状态
   q 退出(保持使能,只释放CAN) | x 失能并退出 | Ctrl+C 急停(全部失能并强退)"""
+
+
+# --------------------------------------------------------------------------
+# 灵巧手 DexHand021S（装在臂2末端，走独立的 ZLG USB-CANFD 盒，与臂的 candleLight 互不干扰）
+# --------------------------------------------------------------------------
+HAND_DF_DEFAULT = 10.0       # 三指默认增量（度）
+HAND_DR_DEFAULT = 5.0        # 旋转关节默认增量（度）
+_HAND = {"mod": None, "cf": None, "hand": None, "err": ""}
+
+
+def hand_open():
+    """懒加载灵巧手：第一次用到才打开 ZLG 盒子，只用臂1时不占设备。"""
+    if _HAND["hand"] is not None:
+        return _HAND["cf"], _HAND["hand"]
+    if _HAND["err"]:
+        raise RuntimeError(_HAND["err"])
+    try:
+        cands = [HERE.parent / "hand" / "hand_nudge.py", HERE.parent / "hand_nudge.py"]
+        path = next((p for p in cands if p.is_file()), None)
+        if path is None:
+            raise FileNotFoundError(
+                "找不到 hand_nudge.py（试过 %s）" % " / ".join(str(c) for c in cands))
+        spec = importlib.util.spec_from_file_location("_piper_hand_nudge", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"无法加载 {path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        cf, hand = mod.open_hand(None)
+        _HAND.update(mod=mod, cf=cf, hand=hand, err="")
+        return cf, hand
+    except Exception as exc:  # noqa: BLE001
+        _HAND["err"] = f"{type(exc).__name__}: {exc}"
+        raise
+
+
+def hand_close():
+    h = _HAND["hand"]
+    if h is None:
+        return
+    try:
+        h.close()
+        print("  [灵巧手] 已关闭监听并释放 ZLG CANFD 盒")
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [灵巧手] [WARN] 关闭异常：{exc}")
+    _HAND.update(mod=None, cf=None, hand=None, err="")
+
+
+def hand_nudge_cmd(df=HAND_DF_DEFAULT, dr=HAND_DR_DEFAULT, release=False, dry=False):
+    """三指各 +df°、旋转关节 +dr°，四条目标连续下发后统一等到位。"""
+    cf, hand = hand_open()
+    print(f"  [灵巧手] device_id={hand.dev} firmware={hand.fw} "
+          f"三指 {df:+.0f}° / 旋转 {dr:+.0f}°")
+    if dry:
+        print("  [dry-run] 计划（未发送任何运动指令）：")
+        for fid in cf.FINGERS:
+            cur = hand.deg(fid)
+            d = dr if fid == 4 else df
+            want = max(hand.mindeg[fid], min(hand.maxdeg[fid], (cur or 0) + d))
+            print("    %s %s° → %.1f°（限位 %.0f~%.0f）" % (
+                cf.NAME[fid], "%.1f" % cur if cur is not None else "--",
+                want, hand.mindeg[fid], hand.maxdeg[fid]))
+        return True
+    res = _HAND["mod"].nudge(hand, cf, df, dr)
+    ok = _HAND["mod"].format_report(res, cf)
+    if release:
+        print("  [灵巧手] --release：零力矩下使能")
+        hand.disable()
+    else:
+        print("  [灵巧手] 保持在目标位置（想释放：单独跑 hand_nudge.py --release）")
+    return ok
+
+
+def hand_home_cmd(release=False, dry=False):
+    """分段回零到零位姿态（手指1 2° / 指2·3 0° / 旋转 20°），动作前先清故障。"""
+    cf, hand = hand_open()
+    mod = _HAND["mod"]
+    print(f"  [灵巧手] device_id={hand.dev} firmware={hand.fw} 回零")
+    if dry:
+        print("  [dry-run] 计划（未发送任何运动指令）：")
+        for fid in cf.FINGERS:
+            cur = hand.deg(fid)
+            print("    %s %s° → %.1f°（每步 ≤%g°）" % (
+                cf.NAME[fid], "%.1f" % cur if cur is not None else "--",
+                mod.HOME_POSE[fid], mod.HOME_STEP))
+        return True
+    res = mod.home_hand(hand, cf, settle_max=10.0)
+    ok = mod.format_report(res, cf)
+    if release:
+        print("  [灵巧手] --release：零力矩下使能")
+        hand.disable()
+    else:
+        print("  [灵巧手] 已回到零位并保持")
+    return ok
 
 
 def parse_args():
@@ -502,6 +599,16 @@ def parse_args():
     p.add_argument("--go", action="store_true", help="直发：去工作位置后退出（保持使能）")
     p.add_argument("--zero", action="store_true", help="直发：SDK 原版回零后退出（保持使能）")
     p.add_argument("--status", action="store_true", help="只读：打印状态后退出")
+    p.add_argument("--hand-nudge", action="store_true",
+                   help="直发：灵巧手单动作（三指 +df°、旋转 +dr°）后退出（仅臂2）")
+    p.add_argument("--hand-home", action="store_true",
+                   help="直发：灵巧手分段回零后退出（仅臂2）")
+    p.add_argument("--hand-df", type=float, default=HAND_DF_DEFAULT,
+                   help="灵巧手三指增量（度）")
+    p.add_argument("--hand-dr", type=float, default=HAND_DR_DEFAULT,
+                   help="灵巧手旋转关节增量（度）")
+    p.add_argument("--hand-release", action="store_true",
+                   help="灵巧手动作后零力矩释放（默认保持位置）")
     return p.parse_args()
 
 
@@ -670,6 +777,19 @@ def main():
         for c in consoles.values():
             c.print_status()
 
+        if args.hand_nudge:
+            if "arm2" not in selected:
+                print(f"[FAIL] 灵巧手装在臂2末端，当前选定是 {sel_tag()}；请用 --arm arm2")
+                return 1
+            return 0 if hand_nudge_cmd(args.hand_df, args.hand_dr,
+                                       args.hand_release, dry=args.dry_run) else 2
+
+        if args.hand_home:
+            if "arm2" not in selected:
+                print(f"[FAIL] 灵巧手装在臂2末端，当前选定是 {sel_tag()}；请用 --arm arm2")
+                return 1
+            return 0 if hand_home_cmd(args.hand_release, dry=args.dry_run) else 2
+
         if direct:
             if args.status:
                 return 0
@@ -732,6 +852,42 @@ def main():
                         continue
                     selected[:] = picked
                     print(f"  [OK] 当前选定臂：{sel_tag()}")
+                    continue
+                if cmd in ("hn", "hand"):
+                    if "arm2" not in selected:
+                        print(f"  ✗ 灵巧手装在臂2末端，当前选定是 {sel_tag()}；先 sa 切到 2 或 b")
+                        continue
+                    if not confirm(f"  灵巧手三指各 {HAND_DF_DEFAULT:+.0f}°、"
+                                   f"旋转关节 {HAND_DR_DEFAULT:+.0f}°？", args.yes):
+                        print("  已取消")
+                        continue
+                    try:
+                        hand_nudge_cmd(HAND_DF_DEFAULT, HAND_DR_DEFAULT, dry=args.dry_run)
+                    except Exception as e:  # noqa: BLE001
+                        print(f"  [FAIL] 灵巧手：{type(e).__name__}: {e}")
+                    continue
+                if cmd in ("hz", "home-hand"):
+                    if "arm2" not in selected:
+                        print(f"  ✗ 灵巧手装在臂2末端，当前选定是 {sel_tag()}；先 sa 切到 2 或 b")
+                        continue
+                    if not confirm("  灵巧手分段回零（指1 2°/指2·3 0°/旋转 20°，动作前先清故障）？",
+                                   args.yes):
+                        print("  已取消")
+                        continue
+                    try:
+                        hand_home_cmd(dry=args.dry_run)
+                    except Exception as e:  # noqa: BLE001
+                        print(f"  [FAIL] 灵巧手：{type(e).__name__}: {e}")
+                    continue
+                if cmd == "hs":
+                    if "arm2" not in selected:
+                        print(f"  ✗ 灵巧手装在臂2末端，当前选定是 {sel_tag()}；先 sa 切到 2 或 b")
+                        continue
+                    try:
+                        cf, hand = hand_open()
+                        hand.status("灵巧手状态")
+                    except Exception as e:  # noqa: BLE001
+                        print(f"  [FAIL] 灵巧手：{type(e).__name__}: {e}")
                     continue
                 if cmd == "e":
                     for c in sel():
@@ -889,6 +1045,7 @@ def main():
         estop_all()
         estopped = True
     finally:
+        hand_close()
         if not estopped:
             for name, c in consoles.items():
                 try:
