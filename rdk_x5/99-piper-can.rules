@@ -1,0 +1,5 @@
+# PiPER 双 USB-CAN (candleLight / gs_usb) —— 按 USB 序列号固定命名，避免 can1/can2 漂移或互换
+# 第一臂（原 can_piper 那台）: USB 1-1.3, VID:PID 1d50:606f
+SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", ATTRS{serial}=="004B00424548570120353731", NAME="can_arm1"
+# 第二臂（新接那台）: USB 1-1.4, VID:PID 1d50:606f
+SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", ATTRS{serial}=="004B003F4548570120353731", NAME="can_arm2"

@@ -56,18 +56,31 @@ sdk_check() {
 }
 
 cmd_install() {
-    log "1/3" "安装系统依赖"
-    sudo apt-get update -qq
-    sudo apt-get install -y python3 python3-pip python3-venv can-utils ethtool iproute2
+    log "1/3" "检查系统依赖"
+    local need=()
+    for pkg in python3 python3-pip python3-venv can-utils ethtool iproute2; do
+        dpkg -s "$pkg" >/dev/null 2>&1 || need+=("$pkg")
+    done
+    if [ ${#need[@]} -eq 0 ]; then
+        log "1/3" "系统依赖已齐全，跳过 apt（板端无外网也能跑）"
+    else
+        log "1/3" "缺少：${need[*]}，尝试 apt 安装"
+        sudo apt-get update -qq || warn "apt-get update 失败（可能无外网），继续尝试安装"
+        sudo apt-get install -y "${need[@]}" || warn "apt 安装失败：请离线补齐 ${need[*]}"
+    fi
 
     log "2/3" "创建虚拟环境并安装 Python 依赖"
     sdk_check
     if [ ! -x "$PY" ]; then
-        python3 -m venv --system-site-packages "$VENV"
+        python3 -m venv --system-site-packages "$VENV" || \
+            die "创建虚拟环境失败：确认 python3-venv 已安装（dpkg -s python3-venv）"
     fi
     if [ -d "$BASE/wheels" ]; then
         log "2/3" "使用本地 wheels/ 离线安装"
-        "$VENV/bin/pip" install --no-index --find-links "$BASE/wheels" \
+        # 必须 --upgrade：venv 用了 --system-site-packages，系统自带的
+        # typing_extensions 3.10.0.2 会让 python-can 4.6.1 报
+        # ImportError: cannot import name 'Self' from 'typing_extensions'
+        "$VENV/bin/pip" install --no-index --find-links "$BASE/wheels" --upgrade \
             python-can typing_extensions
     else
         log "2/3" "在线安装（无网络请先拷贝 dpg-hackson/wheels/ 到 $BASE/）"
@@ -78,7 +91,7 @@ cmd_install() {
     find "$SDK_DIR" -type f -name '*.sh' -print0 | xargs -0 -r sed -i 's/\r$//'
 
     PYTHONPATH="$SDK_DIR" "$PY" -c \
-        "import can, piper_sdk; print('python-can', can.__version__); print('piper_sdk', piper_sdk.__file__)"
+        "import typing_extensions, can, piper_sdk; print('typing_extensions', typing_extensions.__file__); print('python-can', can.__version__); print('piper_sdk', piper_sdk.__file__)"
     log "DONE" "install 完成。下一步：./rdk_x5/deploy.sh can"
 }
 
@@ -101,7 +114,14 @@ cmd_can() {
         sudo ip link set "$CAN_IFACE" up
         sudo ip link set "$CAN_IFACE" txqueuelen 1000
     elif [ "$src" = "usb" ]; then
-        # 随臂 USB-CAN 模块：官方脚本按 USB 端口固定接口名
+        # 随臂 USB-CAN 模块：gs_usb 驱动 + 官方脚本按 USB 端口固定接口名
+        # 注意：SDK 的 can_activate.sh 里 modprobe gs_usb 是注释掉的，必须这里先加载，
+        #       否则插着模块也看不到 can 接口。
+        sudo modprobe can 2>/dev/null || true
+        sudo modprobe can_raw 2>/dev/null || true
+        if ! sudo modprobe gs_usb 2>/dev/null; then
+            warn "modprobe gs_usb 失败：确认随臂 USB-CAN 模块已插好，且当前内核含 gs_usb 驱动"
+        fi
         sdk_check
         bash "$SDK_DIR/piper_sdk/find_all_can_port.sh" || true
         if [ -n "${USB_PORT:-}" ]; then
@@ -112,6 +132,8 @@ cmd_can() {
     else
         die "CAN_SOURCE 只能是 onboard 或 usb（当前=$src）"
     fi
+    [ -e "/sys/class/net/$CAN_IFACE" ] || \
+        die "接口 $CAN_IFACE 不存在：USB 模式请确认模块已插好且 gs_usb 已加载（lsusb / ip -br link type can）"
     ip -details link show "$CAN_IFACE" | sed -n '1,8p'
     log "DONE" "can 完成。下一步：./rdk_x5/deploy.sh check"
 }
