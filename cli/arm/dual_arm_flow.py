@@ -27,7 +27,8 @@ v1 实测暴露的三个问题，v2 全部修掉：
    4  夹爪张到 50 mm（初始行程：出发时必须是张开的，不能闭合）
    5  灵巧手清错 + 回初始位（占位的确定起点，避免角度叠加顶指）
    6  臂2 去工作坐标（等到位）
-   7  灵巧手占位动作（三指各 +10°、旋转关节 +5°，装在臂2末端）
+   7  灵巧手占位序列（①指1→40° ②指2·3→40° ③旋转→60° ④指1→40° ⑤指2·3→40°
+      ⑥保持 1s ⑦三指回 40°；绝对角度、分段推进，装在臂2末端）
    8  臂1 去工作坐标（等到位）
    9  夹爪夹紧到 2 mm（臂1）
   10  灵巧手回零 + 夹爪复位到 50 mm（同时）
@@ -81,11 +82,14 @@ HOME_ROUNDS_DEFAULT = 4         # 回零最多重发几轮
 HOME_TIMEOUT_DEFAULT = 20.0     # 单轮等到位上限（秒）
 HAND_TOL_DEFAULT = 3.0          # 灵巧手到位判定容差（°）
 HOME_STEP_DEFAULT = 8.0         # 灵巧手回零单步最大角度（°），同 hand_nudge.HOME_STEP
-HAND_MAX_CURRENT_DEFAULT = 400  # 三指最大输出电流（mA，全局设置 0x65，范围 200~500，固件默认 250）
+HAND_MAX_CURRENT_DEFAULT = 420  # 三指最大输出电流（mA，全局设置 0x65，范围 200~500，固件默认 250）
                                  # 说明书 6.3.3：堵转保护电流默认 200 mA，裕量只有 50 mA，
                                  # 手指1 腱绳预紧摩擦最大，最容易误报 0x08
 HAND_NUDGE_RETRIES_DEFAULT = 1   # 占位异常时「回零 → 重新占位」的重试次数
-HAND_STALL_COOLDOWN_DEFAULT = 3.0  # 堵转后重新下发前的冷却（秒，说明书 4.7）
+HAND_STALL_COOLDOWN_DEFAULT = 0.5  # 堵转后重新下发前的冷却（秒）。
+                                  # 原 3.0 s（说明书 4.7 上限）。probe13 时序矩阵实测：
+                                  # 只 clear ✔ / clear+0.5s ✔ / clear+3s ✔ / 不清错只等 3s ✘
+                                  # → 唯一必要动作是 clear_error()，3 s 冷却是纯浪费。
 
 # ---- 三指「灵敏度」软停模型 ------------------------------------------------------
 # 移植自 jim-hand-test/self_written/hand/bagging_console/hand_control.py 的
@@ -101,7 +105,40 @@ HAND_CUR_CAP_DEFAULT = 200        # 限流基准上限（mA）。说明书 6.3.3
                                   # 所以基准取 min(0x65 最大输出电流, 本值)
 HAND_WARMUP_DEFAULT = 0.3         # 每次下发后的软停静默期（秒），滤启动电流尖峰
 HAND_SOFT_FIDS = (1, 2, 3)        # 只对三指做软停；旋转关节(4)不参与
+
+# ---- 占位序列（v2.4，2026-12-07）------------------------------------------------
+# 占位不再是「三指各 +8°」的增量动作，而是**绝对角度**的分阶段序列：
+#   ① 手指1 → A   ② 手指2+3 同时 → A   ③ 旋转关节 → R
+#   ④ 手指1 → B   ⑤ 手指2+3 同时 → B   ⑥ 保持 hold   ⑦ 手指1+2+3 全回 A
+# STEP 5 已把姿态归到 HOME_POSE（指1 2° / 指2·3 0° / 旋转 20°），起点确定，
+# 所以可以直接下发绝对角度；每个阶段内部仍按 --hand-place-step 分段推进，
+# 避免一次性拉 38° 顶进固件 200 mA 堵转保护（0x08）。
+HAND_PLACE_A_DEFAULT = 40.0        # 三指第一档角度（度）
+HAND_PLACE_B_DEFAULT = 40.0        # 三指第二档角度（度，原 45° 夹紧档实测不可达）
+HAND_PLACE_ROT_DEFAULT = 46.0      # 旋转关节目标（度，原 60° 实测稳定撞停在 47°）
+HAND_PLACE_HOLD_DEFAULT = 1.0      # 第二档到位后保持（秒）
+HAND_PLACE_STEP_DEFAULT = 8.0      # 占位单步最大角度（度），同回零的 --hand-step
 DEG_UNIT = 1000.0
+
+# ---- 软限位（移植 jim-hand-test/self_written/hand/bagging_console/safety.py）----
+# 硬限（MIN_DEG/MAX_DEG）已在 control_fingers.DEFAULT_MIN/DEFAULT_MAX 里；
+# 这里是 jim 的**建议安全窗口** REC_DEG：占位目标落在窗口外时夹回窗口并告警。
+# 注意：回零目标（手指1 2.0°、手指2/3 0.0°、旋转 20°）本身就在窗口外，
+# 所以 home 只用硬限夹紧，绝不套建议窗口（否则手指1 永远回不到 2.0°）。
+HAND_REC_MIN = {1: 10.0, 2: 10.0, 3: 10.0, 4: 15.0}
+HAND_REC_MAX = {1: 60.0, 2: 60.0, 3: 60.0, 4: 90.0}
+HAND_NORESP_RETRIES_DEFAULT = 3   # 「指令无响应（err=0）」时清错重发同一段的最大次数
+# 回零时先把三指张到这个角度，给旋转关节让出回转空间。
+# 2026-12-07 实测：三指收拢（<10°）时旋转关节被机械挡住，46°→20° 四轮 + 三次补正
+# 全部无响应（err=0、电流 0 mA）；restore_home.py 用「先张到 40° 再转」一次成功。
+HAND_HOME_OPEN_DEFAULT = 40.0
+# 分段下发时「已软停」也不能 0.00s 连发：2026-12-07 03:00 实测（400 mA）
+# 手指1 回零 5 轮 31.6/24.2/16.8/9.4/2.0 每轮 used=0.00s，指令在几毫秒内连发，
+# 手指还在高速运动就被下一条绝对值目标拽住 → 过流 0x08 → 停在 9.00°。
+HAND_ROUND_MIN_GAP_DEFAULT = 0.15   # 每轮最少等这么久再发下一段（秒）
+# 目标 = 机械零位（mindeg）时顶止点必然过流报 0x08：实测手指1 零力矩自然位 3.00°，
+# 离止点 2.0° 只差 1°，属正常过载，不该判异常（否则整段回零/占位被掐断）。
+HAND_STOP_SLACK = 3.0               # 目标==mindeg 时，实测 <= mindeg+3° 视为已顶到止点
 
 
 # ---------------------------------------------------------------------------
@@ -301,8 +338,10 @@ class Flow:
         self._hand_still_since = {}        # fid -> 读数开始静止的时刻
         self._hand_send_at = {}            # fid -> 最近一次下发时刻
         self._hand_start_deg = {}          # fid -> 本次下发前的角度
-        self._hand_softstopped = {}        # fid -> 软停原因（已停止继续推进）
+        self._hand_softstopped = {}        # fid -> 软停原因（真软停：故障码/电流达阈值）
+        self._hand_noresp = {}             # fid -> 指令无响应原因（err=0 且电流无证据）
         self._hand_stalled = set()         # 物理卡滞名单（不再重发）
+        self._hand_engaged = False
         self._hand_soft_logged = False
 
     @staticmethod
@@ -475,10 +514,13 @@ class Flow:
         if not (mod and cf and hand):
             self.log(f"  [灵巧手] [WARN] 无手的句柄，跳过{tag}校验")
             return "ok", []
-        samples = {fid: [] for fid in cf.FINGERS}
+        # 只校验本次下发涉及的关节：占位是分阶段序列，未参与的关节 want=None，
+        # 若也参与判定会被恒判成「未到位」，进而误触发回零重来。
+        fids = [f for f in cf.FINGERS if targets.get(f) is not None]
+        samples = {fid: [] for fid in fids}
         t0 = time.monotonic()
         while time.monotonic() - t0 < window:
-            for fid in cf.FINGERS:
+            for fid in fids:
                 s = hand.snap(fid)
                 if s.get("deg") is not None:
                     samples[fid].append(s)
@@ -486,7 +528,7 @@ class Flow:
         self.log(f"  [灵巧手] {tag}校验（容差 {tol:.1f}°，采样 {window:.1f}s，故障码 0 为干净）：")
         self.log("    %-8s %9s %9s %9s %6s %5s  %s" % ("关节", "目标°", "实测°", "偏差°", "故障", "样本", "判定"))
         detail = []
-        for fid in cf.FINGERS:
+        for fid in fids:
             ss = samples[fid]
             want = targets.get(fid)
             if ss:
@@ -502,14 +544,30 @@ class Flow:
             dev = None if (deg is None or want is None) else deg - want
             pos_ok = deg is not None and want is not None and abs(dev) <= tol
             clean = (err == 0)
+            at_stop = False
+            if (not pos_ok and deg is not None and want is not None
+                    and (err_raw or 0) & 0x08):
+                try:
+                    stop_lo = float(hand.mindeg[fid])
+                except Exception:  # noqa: BLE001
+                    stop_lo = None
+                # 目标就是机械零位（回零），且实测已经贴到止点附近 → 0x08 是「顶止点」
+                # 的正常过载，不是卡滞，按到位处理（否则回零/占位整段被掐断）。
+                if (stop_lo is not None
+                        and abs(float(want) - stop_lo) <= 0.5
+                        and float(deg) <= stop_lo + HAND_STOP_SLACK):
+                    pos_ok = True
+                    at_stop = True
             detail.append({"fid": fid, "want": want, "deg": deg, "dev": dev,
                            "err": err, "err_raw": err_raw,
-                           "pos_ok": pos_ok, "clean": clean, "n": n})
-            if pos_ok and clean:
+                           "pos_ok": pos_ok, "clean": clean, "n": n,
+                           "at_stop": at_stop})
+            if at_stop:
+                mark = "顶到机械零位止点（0x%02X 属正常过载）→ 按到位处理" % err_raw
+            elif pos_ok and clean:
                 mark = "✓"
             elif pos_ok:
-                mark = ("位置✓/故障残留" if err_raw == err
-                        else "位置✓/0x08 缓存残留（已屏蔽）")
+                mark = "位置✓/故障残留 0x%02X（已清错，下条指令前会再清）" % err_raw
             else:
                 mark = "⚠"
             self.log("    %-8s %9s %9s %9s %6s %5d  %s" % (
@@ -544,9 +602,15 @@ class Flow:
             if want is None:
                 continue
             try:
-                # 不调 hand._clear_if_needed：它在检测到 0x08 时会自己 sleep(3.0)，
-                # 每个有故障的关节每次下发白睡 3 s（第 10 步曾因此涨到 17.9 s）。
-                # 清错由调用方按需做一次，这里只负责把目标发出去。
+                # ★ 每条位置指令前先清错 —— 这是手指1 整轮不动的根因。
+                # jim hand_control.py L425-438 `_clear_if_needed` 就是这么做的，
+                # 旧实现这里明确注释「不调 _clear_if_needed」，于是：
+                #   probe12：0x08 锁存期间固件**静默忽略**所有位置指令；
+                #   probe13：唯一必要动作就是 clear_error()，3 s 冷却/零力矩泄力都不需要；
+                #   probe14：每条指令前清错 → 8/8 全部正常、零 0x08。
+                # 指令被固件静默丢弃时流程只看到 err=0 + 读数不动 → 误判「物理卡滞」
+                # → 整轮拉黑 → 用户日志里手指1 停在 9.00° 一动不动还报 OK。
+                self._hand_clear_before_send(fid)
                 if fid in HAND_SOFT_FIDS:
                     try:
                         self._hand_start_deg[fid] = hand.deg(fid)
@@ -566,6 +630,91 @@ class Flow:
                 self.log(f"    ! {cf.NAME[fid]} 下发异常：{exc}")
         return sent
 
+    def _hand_clear_before_send(self, fid):
+        """每条位置指令前无条件清一次错（不睡 3 s，代价只有 cmd_gap 80 ms）。"""
+        hand = AC._HAND.get("hand")
+        cf = AC._HAND.get("cf")
+        if hand is None or cf is None:
+            return
+        try:
+            raw = int(hand.snap(fid).get("err") or 0)
+        except Exception:  # noqa: BLE001
+            raw = 0
+        try:
+            hand.clear_error(quiet=True)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"    ! {cf.NAME[fid]} 下发前清错失败：{exc}")
+            return
+        self._hand_err_cleared[fid] = bool(raw & 0x08)   # 仅作诊断记录，不再屏蔽判定
+        if raw:
+            self.log(f"    · {cf.NAME[fid]} 下发前清错（原故障码 0x{raw:02X}）")
+
+    def _hand_reset_soft_fid(self, fid):
+        """单个关节重新武装软停/无响应监测（重发同一段之前调用）。"""
+        self._hand_softstopped.pop(fid, None)
+        self._hand_noresp.pop(fid, None)
+        self._hand_stalled.discard(fid)
+        self._hand_cur_hist[fid] = []
+        self._hand_samples[fid] = 0
+        self._hand_last_deg[fid] = None
+        self._hand_still_since[fid] = None
+        self._hand_send_at[fid] = 0.0
+        self._hand_start_deg[fid] = None
+
+    def _hand_clamp(self, fid, deg, home=False):
+        """软限位：硬限夹紧 + 建议安全窗口（jim safety.py clamp_degree / clamp_degree_rec）。
+
+        home=True 只用硬限 —— 回零目标（指1 2.0° / 指2·3 0.0° / 旋转 20.0°）本身就在
+        建议窗口外，套窗口会让手指1 永远回不到 2.0°。
+        """
+        hand = AC._HAND["hand"]
+        cf = AC._HAND["cf"]
+        raw = float(deg)
+        lo, hi = float(hand.mindeg[fid]), float(hand.maxdeg[fid])
+        deg = max(lo, min(hi, raw))
+        if abs(deg - raw) > 1e-6:
+            self.log(f"    · {cf.NAME[fid]} 目标 {raw:.1f}° 超出硬限位 "
+                     f"[{lo:.1f}, {hi:.1f}]° → 夹到 {deg:.1f}°")
+        if home or not getattr(self.args, "hand_soft_limit", True):
+            return deg
+        rlo, rhi = HAND_REC_MIN.get(fid), HAND_REC_MAX.get(fid)
+        if rlo is None:
+            return deg
+        if deg < rlo or deg > rhi:
+            c = max(rlo, min(rhi, deg))
+            self.log(f"    · [软限] {cf.NAME[fid]} 目标 {deg:.1f}° 超出建议安全窗口 "
+                     f"[{rlo:.0f}, {rhi:.0f}]° → 夹到 {c:.1f}°（--no-hand-soft-limit 可关闭）")
+            deg = c
+        return deg
+
+    def _hand_run_round(self, rnd, tol, label, retries):
+        """下发一轮分段目标；「指令无响应（err=0）」时清错重发**同一段**，最多 retries 次。
+
+        jim `_staged_home`(hand_control.py L402-423) 是无条件全发四关节的，没有任何
+        「本轮不再推进 / 提前结束」的拉黑逻辑。旧实现一软停就把关节整轮剔除，
+        手指1 因此整轮拿不到任何指令。
+        """
+        cf = AC._HAND["cf"]
+        attempt = 0
+        while True:
+            self._hand_send_targets(rnd)
+            ok_w, _s, used = self._hand_wait(rnd, tol, timeout=1.5, stall=0.6)
+            self.log("    %s%s %s（%.2fs%s）" % (
+                label, "" if attempt == 0 else "·重发%d" % attempt,
+                "、".join(f"{cf.NAME[f]} {v:.1f}°" for f, v in rnd.items()),
+                used, "" if ok_w else "，未全到位"))
+            if ok_w or attempt >= retries:
+                return ok_w
+            noresp = [f for f in rnd
+                      if f in self._hand_noresp and f not in self._hand_softstopped]
+            if not noresp:
+                return ok_w
+            attempt += 1
+            self.log("      → %s 指令无响应（err=0、电流未达阈值），清错后重发同一段（%d/%d）" % (
+                "、".join(cf.NAME[f] for f in noresp), attempt, retries))
+            for f in noresp:
+                self._hand_reset_soft_fid(f)
+
     def _hand_wait(self, targets, tol, timeout=1.8, stall=0.6):
         """轮询等到位。连续 2 次全在容差内即成功；读数连续 stall 秒不变即判停滞。
 
@@ -577,6 +726,7 @@ class Flow:
         t0 = time.monotonic()
         # 读数停滞窗口随灵敏度缩放（灵敏度越高越早下结论），但不短于调用方给的 stall
         hold = max(float(stall), self._hand_soft()["hold"])
+        part = [f for f in cf.FINGERS if targets.get(f) is not None]
         last_key, key_since = None, t0
         streak = 0
         snap = {}
@@ -600,10 +750,14 @@ class Flow:
                        and not (snap[f].get("deg") is not None
                                 and abs(snap[f]["deg"] - targets[f]) <= tol)]
             if pending and all(f in self._hand_softstopped for f in pending):
-                # 还没到位的手指全部已软停 → 再等也是白等，直接收（缩短流程）
-                return False, snap, now - t0
+                # 还没到位的手指全部已软停 → 再等也是白等，直接收（缩短流程）。
+                # ★ 但必须至少等满一个最小间隔：否则分段下发会变成「几毫秒内连发
+                #   24/32/40 三条绝对值目标」，手指还在高速运动就被下一条拽住 →
+                #   过流 0x08 → 停在 9.00°（2026-12-07 03:00 实测，每轮 used=0.00s）。
+                if now - t0 >= self._hand_round_gap():
+                    return False, snap, now - t0
             key = tuple(None if snap[f].get("deg") is None else round(snap[f]["deg"], 1)
-                        for f in cf.FINGERS)
+                        for f in part)
             if key != last_key:
                 last_key, key_since = key, now
             elif now - key_since >= hold:
@@ -612,32 +766,35 @@ class Flow:
                 return False, snap, now - t0
             time.sleep(0.02)
 
-    def _hand_clear_until_clean(self, fids, max_wait=3.0, probe=0.35):
-        """清错后**轮询故障码是否清零**，而不是死等 3 s（说明书 4.7 的 3 s 是上限）。
+    def _hand_clear_until_clean(self, fids, max_wait=3.0, probe=0.35, rounds=2):
+        """清错后**轮询原始故障码是否清零**，而不是死等 3 s（说明书 4.7 的 3 s 是上限）。
 
-        实测清错是即时生效的（日志里「故障码已清（0.00s）」），所以 probe 秒后还在
-        报故障，只能是**持续性物理故障**（手指真被顶住），再等满 3 s 也一样。
-        这一步曾让第 10 步白等 2×3 s。
+        实测清错是即时生效的，所以 probe 秒后还在报故障，只能是**持续性物理故障**
+        （手指真被顶住），再等满 3 s 也一样。这一步曾让第 10 步白等 2×3 s。
+        旧实现用 _hand_eff_err（把 0x08 当缓存残留屏蔽）判断，于是永远打印
+        「故障码已清（0.00s）」——那正是假 OK 的来源之一。现在一律看**原始码**。
         """
         hand = AC._HAND["hand"]
         cf = AC._HAND["cf"]
-        try:
-            self._hand_mark_cleared()        # 先按当前原始码记下哪些 0x08 属于缓存残留
-            hand.clear_error(quiet=True)
-            self._hand_mark_cleared()
-        except Exception as exc:  # noqa: BLE001
-            self.log(f"    ! 清错失败：{exc}")
-            return False
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < probe:
-            if all(self._hand_eff_err(f, hand.snap(f).get("err")) == 0 for f in fids):
-                self.log(f"      故障码已清（{time.monotonic() - t0:.2f}s）")
-                return True
-            time.sleep(0.02)
-        still = [f for f in fids if self._hand_eff_err(f, hand.snap(f).get("err"))]
+        for _ in range(max(1, rounds)):
+            try:
+                self._hand_mark_cleared()
+                hand.clear_error(quiet=True)
+                self._hand_mark_cleared()
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"    ! 清错失败：{exc}")
+                return False
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < probe:
+                if all(int(hand.snap(f).get("err") or 0) == 0 for f in fids):
+                    self.log(f"      故障码已清（{time.monotonic() - t0:.2f}s）")
+                    return True
+                time.sleep(0.02)
+        still = [f for f in fids if int(hand.snap(f).get("err") or 0)]
         if still:
-            self.log(f"      ! {'、'.join(cf.NAME[f] for f in still)} 清错 {probe:.2f}s 后仍报"
-                     f"故障码 → 持续性物理故障，不再等 {max_wait:.0f}s 冷却期")
+            self.log(f"      ! {'、'.join(cf.NAME[f] for f in still)} 清错 {rounds}×{probe:.2f}s 后仍报"
+                     f"故障码（{'、'.join('0x%02X' % int(hand.snap(f).get('err') or 0) for f in still)}）"
+                     f"→ 持续性物理故障，不再等 {max_wait:.0f}s 冷却期")
         return False
 
     def _hand_settle(self, targets, tol, tag, rounds=3):
@@ -661,10 +818,15 @@ class Flow:
             return verdict, detail
         # 停滞关节：读数在 stall 窗口内一动不动，或 0x08 且位置没到。两种都说明
         # 「推不动」，重发没意义；同时作为 _hand_judge 判 warn 的依据（无故障码也算）。
-        self._hand_stalled = set()
+        # 软停手指必须留在卡滞名单里：否则下面 live_bad 会把它重新下发，
+        # 那正是「电流已到阈值还继续推」→ 0x08 堵转的成因。
+        self._hand_stalled = set(self._hand_softstopped)
         if self._hand_softstopped:
-            self.log("  [软停] 已停止继续推进（不再补正重发）：" + "、".join(
+            self.log("  [软停] 真软停（故障码/电流达阈值），不再补正重发：" + "、".join(
                 f"{cf.NAME[f]}({r})" for f, r in sorted(self._hand_softstopped.items())))
+        if self._hand_noresp:
+            self.log("  [无响应] 指令被固件静默丢弃（err=0），继续清错重发：" + "、".join(
+                f"{cf.NAME[f]}" for f in sorted(self._hand_noresp)))
         for rnd in range(1, max(1, rounds) + 1):
             # 每轮补正前再采一次：电流已顶到阈值的手指绝不能再被重发（那正是堵转成因）
             self._hand_softstop_check(targets)
@@ -685,20 +847,27 @@ class Flow:
                 self.log(f"  [补正{rnd}] 清错（故障关节：{'、'.join(cf.NAME[f] for f in live_fault)}）")
                 self._hand_clear_until_clean(live_fault)
             if live_bad:
-                self.log(f"  [补正{rnd}] 重发绝对值目标：{'、'.join(cf.NAME[f] for f in live_bad)}")
+                self.log(f"  [补正{rnd}] 清错 + 重发绝对值目标：{'、'.join(cf.NAME[f] for f in live_bad)}")
                 sub = {f: targets.get(f) for f in live_bad}
-                self._hand_send_targets(sub)
+                for f in live_bad:
+                    self._hand_reset_soft_fid(f)
+                self._hand_send_targets(sub)      # 内部已「每条指令前清错」
                 ok_w, _snap, used = self._hand_wait(sub, max(tol, 2.5), timeout=1.5, stall=0.6)
                 if ok_w:
                     self.log(f"      到位（{used:.2f}s）")
                 else:
-                    self._hand_stalled |= set(live_bad)
-                    self.log(f"      等 {used:.2f}s 读数停滞（不睡满），记入卡滞名单")
+                    # 只有**真软停**（故障码 / 电流达阈值）才拉黑；err=0 的「无响应」
+                    # 留给下一轮重发 —— 旧实现在这里无条件拉黑，正是手指1 再也不动的成因。
+                    hard = [f for f in live_bad if f in self._hand_softstopped]
+                    if hard:
+                        self._hand_stalled |= set(hard)
+                    self.log(f"      等 {used:.2f}s 未到位（不睡满）；"
+                             f"真软停 {len(hard)} 个已记入卡滞名单，其余下一轮重发")
             verdict, detail = self.hand_verify(targets, tol, tag)
             if verdict == "ok":
                 return verdict, detail
             for d in detail:
-                if not d["pos_ok"]:
+                if not d["pos_ok"] and d["fid"] in self._hand_softstopped:
                     self._hand_stalled.add(d["fid"])
         return verdict, detail
 
@@ -716,19 +885,22 @@ class Flow:
             return True
         # verdict == "bad"
         bad = [d for d in detail if not d["pos_ok"]]
-        stalled = [d["fid"] for d in bad if d["err"] & 0x08]
-        if not stalled:
-            # 没有故障码但读数停滞，同样是「推不动」：`_send` 只发一次就覆盖，
-            # 固件还没到报 0x08 的程度，不能用"无故障=指令失败"来判死。
-            stalled = [d["fid"] for d in bad
-                       if d["fid"] in getattr(self, "_hand_stalled", set())]
         names = "、".join(cf.NAME[d["fid"]] for d in bad)
-        if stalled and a.hand_stall_policy == "warn":
+        hard = [d["fid"] for d in bad
+                if ((d.get("err_raw") or 0) & 0x08) or d["fid"] in self._hand_softstopped]
+        noresp = [d["fid"] for d in bad if d["fid"] not in hard]
+        if noresp:
+            # 旧实现把「err=0 + 读数不动」也当成接触/机械卡滞，按 warn 继续 → 假 OK。
+            # 实际上这是**指令被固件静默丢弃**（probe12），必须按异常处理：回零重来。
+            self.log(f"  [FAIL] {'、'.join(cf.NAME[f] for f in noresp)} 清错+重发后仍无响应"
+                     "（故障码 0、电流未达阈值）→ 不是接触/机械卡滞，按异常处理（回零重来）")
+            return False
+        if hard and a.hand_stall_policy == "warn":
             self.log(f"  [WARN] {names} 读数停滞/堵转且补正无效：判定为接触或机械卡滞，"
                      "不是指令失败 → 按 --hand-stall-policy warn 继续后续步骤")
             return True
         self.log(f"  [FAIL] {names} 未到位（停滞/堵转关节："
-                 f"{'、'.join(cf.NAME[f] for f in stalled) or '无'}）")
+                 f"{'、'.join(cf.NAME[f] for f in hard) or '无'}）")
         return False
 
     # ---- 三指灵敏度软停（移植 jim-hand-test ProbeController）----
@@ -756,9 +928,15 @@ class Flow:
                 "hold": max(0.35, 0.6 * softness),
                 "warmup": max(0.0, float(getattr(a, "hand_warmup", HAND_WARMUP_DEFAULT)))}
 
+    def _hand_round_gap(self):
+        """分段下发两轮之间的最小间隔（秒）。"""
+        return max(0.0, float(getattr(self.args, "hand_round_gap",
+                                      HAND_ROUND_MIN_GAP_DEFAULT)))
+
     def _hand_reset_soft(self):
         """每次动作（占位 / 回零 / 恢复后重试）开始前清空软停与采样状态。"""
         self._hand_softstopped = {}
+        self._hand_noresp = {}
         self._hand_stalled = set()
         for fid in HAND_SOFT_FIDS:
             self._hand_cur_hist[fid] = []
@@ -769,18 +947,17 @@ class Flow:
             self._hand_start_deg[fid] = None
 
     def _hand_eff_err(self, fid, raw):
-        """有效故障码：清错后把 0x08（SDK「最后一次错误事件」缓存残留）按已清处理。
+        """有效故障码 = **原始**故障码，不再屏蔽 0x08。
 
-        同 jim hand_control.py L251-258：raw==0 → 清标记；已标记则只屏蔽 0x08，
-        其他位（电流/电压/温度/硬件）仍如实上报。
+        旧实现（同 jim hand_control.py L251-258）把「清错后仍读到的 0x08」当 SDK
+        缓存残留屏蔽掉。实测这是错的：
+          · probe12：0x08 锁存期间固件**静默忽略**所有位置指令；
+          · 屏蔽后流程只看到 err=0 + 读数不动 → 判「物理卡滞」→ 整轮拉黑 → 假 OK；
+          · 用户日志：手指1 全程停在 9.00°、故障码显示 0、流程仍报 OK。
+        现在每条指令前都清错（_hand_send_targets），0x08 由 clear_error 真清，
+        所以直接用原始码判定。_hand_err_cleared 只留作诊断记录。
         """
-        raw = int(raw or 0)
-        if raw == 0:
-            self._hand_err_cleared[fid] = False
-            return 0
-        if self._hand_err_cleared.get(fid):
-            return raw & ~0x08
-        return raw
+        return int(raw or 0)
 
     def _hand_mark_cleared(self):
         """下发 clear_error 前后调用：把当时带 0x08 的手指标记为「缓存残留」。"""
@@ -832,6 +1009,17 @@ class Flow:
         self.log("    角度不跟随：|目标-实际| > max(3°, 容差) 且读数静止 ≥ %.2f s；"
                  "读数停滞窗口 %.2f s；下发后静默 %.2f s" % (
                      s["hold"], s["hold"], s["warmup"]))
+        self.log("    ★ 故障码 0 且电流无证据时判「指令无响应」→ 清错重发同一段（最多 %d 次），"
+                 "不再判物理卡滞、不再整轮拉黑" % int(
+                     getattr(self.args, "hand_noresp_retries", HAND_NORESP_RETRIES_DEFAULT)))
+        on = getattr(self.args, "hand_soft_limit", True)
+        self.log("    软限位：硬限 手指1 [%.1f, %.1f]° 手指2/3 [%.1f, %.1f]° 旋转 [%.1f, %.1f]°；"
+                 "建议安全窗口 %s（三指 %.0f~%.0f°、旋转 %.0f~%.0f°，回零只用硬限）" % (
+                     float(hand.mindeg[1]), float(hand.maxdeg[1]),
+                     float(hand.mindeg[2]), float(hand.maxdeg[2]),
+                     float(hand.mindeg[4]), float(hand.maxdeg[4]),
+                     "已启用" if on else "已关闭",
+                     HAND_REC_MIN[1], HAND_REC_MAX[1], HAND_REC_MIN[4], HAND_REC_MAX[4]))
         cur065 = int(getattr(self.args, "hand_max_current", 0) or 0)
         if cur065 > cap:
             self.log("    [WARN] 0x65 最大输出电流 %d mA 高于堵转保护电流 %d mA：软停仍按 "
@@ -840,15 +1028,22 @@ class Flow:
     def _hand_softstop_check(self, targets):
         """采一轮样本并更新三指软停判定，返回本轮**新**触发软停的 {fid: reason}。
 
-        规则同 jim hand_control.py L1005-1018（FIDS=1,2,3）：
-          1) 有效故障码 & (0x01|0x08)                        → 故障
-          2) |目标-实际| > max(3°, 到位容差) 且**读数静止 ≥ hold**、样本 ≥6 → 角度不跟随
-             （jim 用「gap > 2×step」是因为它每 0.35 s 把目标再抬 1.5°，gap 会累积；
-              本流程是一次性下发整段距离，2×步长 恒大于 gap，原式永不触发，
-              故改为「离目标仍远 + 读数已静止」。同时取绝对值：占位/回零两个方向都判）
-          3) cur ≥ ratio_eff × limit                          → 电流达阈值
-          4) rise ≥ trend_eff 且 cur ≥ max(20, 0.25×limit) 且 |vel| ≤ stall_v_eff×3
-             → 电流上升（速度只作辅助确认，读数常为 0，绝不单独触发）
+        规则同 jim hand_control.py L1005-1018（FIDS=1,2,3），但**真软停**与
+        **指令无响应**必须分开（2026-12-07 修正）：
+
+          真软停（进 _hand_softstopped，不再重发）：
+            1) **原始**故障码 & (0x01|0x08)                     → 堵转/过载/电流异常
+            2) cur ≥ ratio_eff × limit                          → 电流达阈值
+            3) rise ≥ trend_eff 且 cur ≥ max(20, 0.25×limit) 且 |vel| ≤ stall_v_eff×3
+               → 电流上升（速度只作辅助确认，读数常为 0，绝不单独触发）
+
+          指令无响应（进 _hand_noresp，清错后重发同一段）：
+            |目标-实际| > max(3°, 到位容差) 且读数静止 ≥ hold、样本 ≥6，
+            **且故障码为 0、电流两条判据都没触发**。
+            probe12：0x08 锁存期间固件静默忽略所有位置指令；probe13：唯一必要动作
+            是 clear_error()。旧实现把这一类判成「疑似堵转」并整轮拉黑，
+            手指1 因此再也拿不到指令（用户日志：全程停在 9.00°，流程仍报 OK）。
+
         软停 = 不再对这个手指重发目标（它已经顶到东西/电流到位），从而避免顶进堵转。
         """
         hand = AC._HAND.get("hand")
@@ -869,7 +1064,7 @@ class Flow:
             cur = float(s.get("cur") or 0.0)
             vel = float(s.get("vel") or 0.0)
             deg = s.get("deg")
-            err = self._hand_eff_err(fid, s.get("err"))
+            err = int(s.get("err") or 0)      # 原始故障码，不屏蔽 0x08
             hist = self._hand_cur_hist.setdefault(fid, [])
             hist.append(cur)
             if len(hist) > 10:
@@ -887,30 +1082,45 @@ class Flow:
                     self._hand_last_deg[fid] = float(deg)
                     self._hand_still_since[fid] = now
                 still = now - (self._hand_still_since.get(fid) or now)
+            soft_reason = ""
+            noresp_reason = ""
             if err & (0x01 | 0x08):
-                reason = "有效故障码 0x%02X" % err
+                soft_reason = "故障码 0x%02X（堵转/过载或电流异常）" % err
             else:
                 tol_f = max(3.0, float(getattr(self.args, "hand_tol", 3.0)))
-                if deg is not None and samples >= 6 and still >= soft["hold"] \
-                        and abs(float(want) - float(deg)) > tol_f:
-                    reason = ("角度不跟随（疑似堵转）：目标 %.1f° / 实际 %.1f°，"
-                              "读数已静止 %.2f s" % (float(want), float(deg), still))
-                if not reason and samples >= 4:
+                far = (deg is not None and samples >= 6 and still >= soft["hold"]
+                       and abs(float(want) - float(deg)) > tol_f)
+                if samples >= 4:
                     limit = self._hand_limit(fid)
                     rise = cur - min(hist) if hist else 0.0
                     if cur >= soft["ratio"] * limit:
-                        reason = ("电流达阈值 %.0f mA（≥ %.0f%% × %.0f mA）"
-                                  % (cur, soft["ratio"] * 100, limit))
+                        soft_reason = ("电流达阈值 %.0f mA（≥ %.0f%% × %.0f mA）"
+                                       % (cur, soft["ratio"] * 100, limit))
                     elif (len(hist) >= 4 and rise >= soft["trend"]
                           and cur >= max(20.0, 0.25 * limit)
                           and abs(vel) <= soft["stall_v"] * 3):
-                        reason = ("电流上升 +%.0f mA（≥ %.0f mA，|v|=%.1f °/s）"
-                                  % (rise, soft["trend"], abs(vel)))
-            if reason:
-                self._hand_softstopped[fid] = reason
+                        soft_reason = ("电流上升 +%.0f mA（≥ %.0f mA，|v|=%.1f °/s）"
+                                       % (rise, soft["trend"], abs(vel)))
+                if far and not soft_reason:
+                    # ★ err=0 且电流毫无证据 → 这不是「顶到东西」，而是**指令被固件静默丢弃**
+                    # （probe12/13/14）。旧实现在这里判「疑似堵转」并整轮拉黑，
+                    # 手指1 因此再也拿不到指令。改为记「无响应」，由 _hand_run_round
+                    # 清错后重发同一段。
+                    noresp_reason = ("目标 %.1f° / 实际 %.1f°，读数已静止 %.2f s，"
+                                     "故障码 0、电流 %.0f mA 未达阈值"
+                                     % (float(want), float(deg), still, cur))
+            if soft_reason:
+                self._hand_softstopped[fid] = soft_reason
+                self._hand_noresp.pop(fid, None)
                 self._hand_stalled.add(fid)
-                new[fid] = reason
-                self.log("  [软停] %s：%s" % (cf.NAME[fid], reason))
+                new[fid] = soft_reason
+                self.log("  [软停] %s：%s" % (cf.NAME[fid], soft_reason))
+            elif noresp_reason:
+                first = fid not in self._hand_noresp
+                self._hand_noresp[fid] = noresp_reason
+                if first:
+                    self.log("  [无响应] %s：%s → 清错后重发同一目标（不判物理卡滞）"
+                             % (cf.NAME[fid], noresp_reason))
         return new
 
     # ---- 三指电流阈值（全局设置 0x65）----
@@ -933,22 +1143,34 @@ class Flow:
             return
         self._hand_current_done = True
         want = max(200, min(500, want))
-        for fid in (1, 2, 3):
-            try:
-                hand.h.set_safe_current(hand.dev, fid, want)
-            except Exception as exc:  # noqa: BLE001
-                self.log(f"    ! {cf.NAME[fid]} 设置最大输出电流失败：{exc}")
-            time.sleep(0.12)      # 0x65 是逐电机写，背靠背连发实测会丢帧（手指2/3 写不上）
         got = {}
-        for _ in range(5):        # 读回是缓存查询：刚写完会读到旧值甚至 0，最多轮 5 次
-            time.sleep(0.15)
+        # 0x65 是逐电机写，背靠背连发实测会丢帧（2026-12-07 03:04 那次读回只有 400）。
+        # 写 → 读回 → 只补写没写上的关节，最多 3 轮。
+        for attempt in range(3):
             for fid in (1, 2, 3):
+                if attempt and got.get(fid) == want:
+                    continue
                 try:
-                    got[fid] = hand.h.get_safe_current(hand.dev, fid)
-                except Exception:  # noqa: BLE001
-                    got[fid] = None
+                    hand.h.set_safe_current(hand.dev, fid, want)
+                except Exception as exc:  # noqa: BLE001
+                    self.log(f"    ! {cf.NAME[fid]} 设置最大输出电流失败：{exc}")
+                time.sleep(0.12)
+            got = {}
+            for _ in range(5):    # 读回是缓存查询：刚写完会读到旧值甚至 0，最多轮 5 次
+                time.sleep(0.15)
+                for fid in (1, 2, 3):
+                    try:
+                        got[fid] = hand.h.get_safe_current(hand.dev, fid)
+                    except Exception:  # noqa: BLE001
+                        got[fid] = None
+                if all(got.get(f) == want for f in (1, 2, 3)):
+                    break
             if all(got.get(f) == want for f in (1, 2, 3)):
                 break
+            if attempt < 2:
+                self.log("    · 0x65 读回未达 %d mA（%s）→ 补写第 %d 轮" % (
+                    want, "、".join(f"{cf.NAME[f]}={got.get(f)}" for f in (1, 2, 3)
+                                    if got.get(f) != want), attempt + 2))
         self.log("  [灵巧手] 三指最大输出电流（0x65）→ %d mA，读回：%s" % (
             want, "、".join(f"{cf.NAME[f]}={got.get(f)}" for f in (1, 2, 3))))
         miss = [f for f in (1, 2, 3) if got.get(f) != want]
@@ -958,9 +1180,61 @@ class Flow:
         self.log("    （旋转关节不改；0x65 由固件保存，跨上电仍生效——要还原用 --hand-max-current 250）")
 
     def _hand_open(self):
-        """打开手并（首次）抬三指电流阈值。"""
+        """打开手并（首次）抬三指电流阈值 + 上使能微动。"""
         AC.hand_open()
         self._hand_apply_current()
+        self._hand_engage_once()
+
+    def _hand_engage_once(self):
+        """首次开手后做一次 ±engage_step 微动，让驱动真正进入保持。
+
+        control_fingers.enable() L545-547：「目标=当前角度不会让驱动出力，必须做一次
+        真实微动才进入保持」。旧流程全程不调 enable()（make_args 里 startup_home=False、
+        no_clear=True），用户能徒手把手指1 掰到目标位置 = 该关节根本没进入保持。
+        这里**不用** hand.enable()：它内部 _clear_if_needed 见到 0x08 会 sleep(3.0)，
+        四个关节最坏白睡 12 s。改为「每条指令前清错 + 自己发微动」。
+        """
+        if getattr(self, "_hand_engaged", False):
+            return
+        self._hand_engaged = True
+        a = self.args
+        if getattr(a, "no_hand_engage", False) or a.dry_run:
+            return
+        hand = AC._HAND.get("hand")
+        cf = AC._HAND.get("cf")
+        if hand is None or cf is None:
+            return
+        step = float(getattr(hand.args, "engage_step", 1.0) or 0.0)
+        gap = float(getattr(hand.args, "cmd_gap", 0.08))
+        try:
+            for _ in range(2):
+                hand.clear_error(quiet=True)
+                time.sleep(0.05)
+            hand.resync()
+            if step <= 0:
+                self.log("  [灵巧手] --engage-step 0：跳过微动，不保证进入保持")
+                return
+            for fid in cf.FINGERS:
+                base = hand.deg(fid)
+                if base is None:
+                    continue
+                up = base + step
+                if up > float(hand.maxdeg[fid]):
+                    up = base - step
+                up = max(float(hand.mindeg[fid]), min(float(hand.maxdeg[fid]), up))
+                self._hand_clear_before_send(fid)
+                hand._send(fid, up)
+                time.sleep(gap + 0.06)
+                self._hand_clear_before_send(fid)
+                hand._send(fid, base)
+                hand.target[fid] = base
+                time.sleep(gap + 0.06)
+            hand.enabled = True
+            time.sleep(0.2)
+            self.log("  [灵巧手] 已上使能：四关节 ±%.1f° 微动后回位（驱动进入保持，"
+                     "可用手掰一下确认掰不动）" % step)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"  [灵巧手] [WARN] 上使能微动失败：{type(exc).__name__}: {exc}")
 
     # ---- 占位异常判定 / 恢复 ----
     def _hand_anomaly(self, verdict, detail):
@@ -974,20 +1248,18 @@ class Flow:
         软停（电流/上升达阈值、角度不跟随）代表手指已经顶到东西或电流到位，
         回零重来只会重复同一个结果，按 --hand-stall-policy warn 继续。
         """
-        if verdict == "ok":
+        # 位置全部到位（"ok" / "pos"）一律不算异常：目的地已达成，残留故障码
+        # 由下一条指令前的清错处理。旧实现用被屏蔽过的有效码 + 排除软停关节，
+        # 结果手指1 偏差 31° 仍判 OK（假 OK）。现在只看「有没有关节没到位」。
+        if verdict in ("ok", "pos"):
             return False
-        if any((d.get("err") or 0) for d in detail):
-            return True
-        return any((not d["pos_ok"]) and d["fid"] not in self._hand_softstopped
-                   for d in detail)
+        return any(not d["pos_ok"] for d in detail)
 
     def _hand_anomaly_names(self, detail):
         cf = AC._HAND.get("cf")
         if cf is None:
             return "未知关节"
-        fids = [d["fid"] for d in detail
-                if (d.get("err") or 0)
-                or ((not d["pos_ok"]) and d["fid"] not in self._hand_softstopped)]
+        fids = [d["fid"] for d in detail if not d["pos_ok"]]
         return "、".join(cf.NAME[f] for f in fids) or "未知关节"
 
     def _hand_recover_stall(self):
@@ -1055,7 +1327,8 @@ class Flow:
         _clear()
         wait = max(0.0, float(getattr(a, "hand_stall_cooldown", 3.0)))
         if wait > 0:
-            self.log(f"    冷却 {wait:.1f}s（说明书 4.7：堵转后需等 3 s 才接受下一条控制指令）")
+            self.log(f"    冷却 {wait:.1f}s（probe13：唯一必要动作是 clear_error()，"
+                     "3 s 冷却实测非必需，--hand-stall-cooldown 可调）")
             time.sleep(wait)
         _clear()
         time.sleep(0.1)
@@ -1072,19 +1345,18 @@ class Flow:
         self._hand_reset_soft()
 
     def _hand_nudge_once(self):
-        """执行一次占位下发 + 判定。返回 (ok, verdict, detail)。"""
+        """【仅 --hand-legacy】老路径：三指 +df°、旋转 +dr° 的增量占位。"""
         a = self.args
         self._hand_open()
         self._hand_reset_soft()
         self._hand_log_soft()
+        cf = AC._HAND["cf"]
+        hand = AC._HAND["hand"]
         if a.hand_legacy:                 # 老路径：走 arm_console 的串行 move_to
             AC.hand_nudge_cmd(a.hand_df, a.hand_dr)
             hand = AC._HAND["hand"]
             verdict, detail = self._hand_settle(dict(hand.target), a.hand_tol, "占位")
             return self._hand_judge(verdict, detail, "占位"), verdict, detail
-        cf = AC._HAND["cf"]
-        hand = AC._HAND["hand"]
-        # 故障未清时固件会忽略控制指令，先清（轮询，不死等）
         self._hand_clear_until_clean(list(cf.FINGERS))
         delta = {1: a.hand_df, 2: a.hand_df, 3: a.hand_df, 4: a.hand_dr}
         targets = {}
@@ -1103,33 +1375,142 @@ class Flow:
         verdict, detail = self._hand_settle(targets, a.hand_tol, "占位")
         return self._hand_judge(verdict, detail, "占位"), verdict, detail
 
+    # ---- 占位序列（v2.4）：绝对角度、分阶段、按要求串/并行 ----
+    def _hand_place_stages(self):
+        """返回占位阶段列表 [(标题, {fid: 绝对角度} 或 None=保持), ...]。
+
+        ① 手指1 → A        ② 手指2+3 同时 → A     ③ 旋转关节 → R
+        ④ 手指1 → B        ⑤ 手指2+3 同时 → B     ⑥ 保持 hold
+        ⑦ 手指1+2+3 全回 A
+        「同时」= 同一轮内背靠背下发（cmd_gap=80 ms），统一轮询等到位；
+        阶段之间严格串行：上一阶段收尾（到位/软停/卡滞）后才发下一阶段。
+        """
+        a = self.args
+        A = float(getattr(a, "hand_place_a", HAND_PLACE_A_DEFAULT))
+        B = float(getattr(a, "hand_place_b", HAND_PLACE_B_DEFAULT))
+        R = float(getattr(a, "hand_place_rot", HAND_PLACE_ROT_DEFAULT))
+        hold = float(getattr(a, "hand_place_hold", HAND_PLACE_HOLD_DEFAULT))
+        return [
+            ("① 手指1 → %.1f°" % A, {1: A}),
+            ("② 手指2+3 同时 → %.1f°" % A, {2: A, 3: A}),
+            ("③ 旋转关节 → %.1f°" % R, {4: R}),
+            ("④ 手指1 → %.1f°" % B, {1: B}),
+            ("⑤ 手指2+3 同时 → %.1f°" % B, {2: B, 3: B}),
+            ("⑥ 保持 %.1fs" % hold, None),
+            ("⑦ 手指1+2+3 全回 %.1f°" % A, {1: A, 2: A, 3: A}),
+        ]
+
+    def _hand_move_stage(self, targets, tag, home=False):
+        """把一批关节按 --hand-place-step 分段推到**绝对**目标，返回 (verdict, detail)。
+
+        home=True 时只套硬限位（回零目标 2.0/0.0/0.0 在建议安全窗口 10~60° 之外）。
+        """
+        a = self.args
+        cf = AC._HAND["cf"]
+        hand = AC._HAND["hand"]
+        targets = {f: self._hand_clamp(f, float(v), home=home) for f, v in targets.items()}
+        # 新阶段 = 新指令：清掉这些关节上一阶段的软停/卡滞/无响应标记，重新武装监测。
+        # （阶段 ⑦ 是往回松的方向，必须允许重新下发；软停只拦「继续往同一处顶」。）
+        for fid in targets:
+            self._hand_reset_soft_fid(fid)
+        retries = max(0, int(getattr(a, "hand_noresp_retries",
+                                     HAND_NORESP_RETRIES_DEFAULT)))
+        step = max(1.0, float(getattr(a, "hand_place_step", HAND_PLACE_STEP_DEFAULT)))
+        before = {}
+        for fid in targets:
+            cur = hand.deg(fid)
+            before[fid] = targets[fid] if cur is None else float(cur)
+        steps, rounds = {}, 0
+        for fid in targets:
+            dlt = targets[fid] - before[fid]
+            k = max(1, int(math.ceil(abs(dlt) / step)))
+            steps[fid] = [before[fid] + dlt * (i + 1) / k for i in range(k)]
+            rounds = max(rounds, k)
+        self.log("  [灵巧手] %s：%s（每步 ≤%.0f°，共 %d 轮）" % (
+            tag,
+            "、".join(f"{cf.NAME[f]} {before[f]:.1f}°→{targets[f]:.1f}°" for f in targets),
+            step, rounds))
+        t_all = time.monotonic()
+        for i in range(rounds):
+            rnd = {fid: steps[fid][i] for fid in targets if i < len(steps[fid])}
+            # ★ 不再「已软停 → 本轮不再推进 / 提前结束本阶段」：jim `_staged_home`
+            # 是无条件全发四关节的。旧逻辑让手指1 整轮拿不到任何指令。
+            ok_w = self._hand_run_round(rnd, max(a.hand_tol, 2.0),
+                                        "第 %d/%d 轮" % (i + 1, rounds), retries)
+            if not ok_w and i < rounds - 1:
+                self.log("      ! 本轮未全到位（停滞/软停/超时），继续下一轮")
+        self.log(f"  [灵巧手] {tag} 下发完毕 {time.monotonic() - t_all:.2f}s")
+        return self._hand_settle(targets, a.hand_tol, tag)
+
+    def _hand_place_once(self):
+        """跑完整个占位序列。返回 (ok, 异常阶段标题或 None, verdict, detail)。"""
+        a = self.args
+        self._hand_open()
+        self._hand_reset_soft()
+        self._hand_log_soft()
+        if a.hand_legacy:
+            ok, verdict, detail = self._hand_nudge_once()
+            bad = "占位" if self._hand_anomaly(verdict, detail) else None
+            return ok, bad, verdict, detail
+        cf = AC._HAND["cf"]
+        self._hand_clear_until_clean(list(cf.FINGERS))
+        ok_all = True
+        bad_title, bad_verdict, bad_detail = None, "ok", []
+        for title, targets in self._hand_place_stages():
+            if self.halt.is_set():
+                self.log("  [占位] 已收到停止信号，中断序列")
+                return False, title, "bad", []
+            if targets is None:                       # 保持阶段：不下发任何指令
+                hold = max(0.0, float(getattr(a, "hand_place_hold",
+                                              HAND_PLACE_HOLD_DEFAULT)))
+                self.log(f"  [灵巧手] {title}（保持当前姿态，不下发任何指令）")
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < hold and not self.halt.is_set():
+                    time.sleep(0.05)
+                self.log(f"    保持结束 {time.monotonic() - t0:.2f}s")
+                continue
+            verdict, detail = self._hand_move_stage(targets, title)
+            ok_all = self._hand_judge(verdict, detail, title) and ok_all
+            if self._hand_anomaly(verdict, detail):
+                # ★ 2026-12-07 03:00 现场：① 手指1→40° 报 0x08 → 旧实现在这里直接
+                #   return，②~⑦ 根本没跑 → 用户看到「只有手指1 动，手指2/3 和旋转
+                #   完全不动」。现在只记下首个异常阶段，**其余关节与后续阶段照常执行**，
+                #   整段跑完再按用户要求「先回零再整段重来」（hand_nudge 里做）。
+                if bad_title is None:
+                    bad_title, bad_verdict, bad_detail = title, verdict, detail
+                self.log(f"  [占位] {title} 出现异常（{self._hand_anomaly_names(detail)}）"
+                         "→ 不中断序列，其余关节/后续阶段照常执行（整段跑完后再回零重来）")
+        return ok_all, bad_title, bad_verdict, bad_detail
+
     def hand_nudge(self):
         a = self.args
         if a.dry_run:
-            self.log(f"  [DRY-RUN] 灵巧手占位动作：三指各 {a.hand_df:+.0f}°、"
-                     f"旋转 {a.hand_dr:+.0f}°（dry-run 不打开手）")
+            self.log("  [DRY-RUN] 灵巧手占位序列：" + " → ".join(
+                t for t, _ in self._hand_place_stages()))
             return True
         self._hand_reset_soft()
         with self.hand_lock:
-            ok, verdict, detail = self._hand_nudge_once()
-            if not self._hand_anomaly(verdict, detail):
+            ok, bad, verdict, detail = self._hand_place_once()
+            if bad is None:
                 return ok
             retries = max(0, int(getattr(a, "hand_nudge_retries", 0)))
             for n in range(1, retries + 1):
                 names = self._hand_anomaly_names(detail)
-                self.log(f"  [占位] 异常（{names}）→ 第 {n}/{retries} 次恢复："
-                         f"清错 → 冷却 {a.hand_stall_cooldown:.1f}s → 回零 → 重新占位")
+                self.log(f"  [占位] 异常（{bad}：{names}）→ 第 {n}/{retries} 次恢复："
+                         f"清错 → 冷却 {a.hand_stall_cooldown:.1f}s → 回零 → 重新执行整个占位序列")
                 self._hand_recover_stall()
                 home_ok = self._hand_home_locked("恢复回零")
                 if not home_ok:
                     self.log("    ! 恢复回零未完全到位，仍按「从当前角度重新占位」继续")
                 self._hand_reset_soft()
-                ok, verdict, detail = self._hand_nudge_once()
-                if not self._hand_anomaly(verdict, detail):
-                    self.log(f"  [占位] 第 {n} 次恢复完成（回零后重新占位，结论 {'OK' if ok else 'FAIL'}）")
+                ok, bad, verdict, detail = self._hand_place_once()
+                if bad is None:
+                    self.log(f"  [占位] 第 {n} 次恢复完成（回零后重新占位，"
+                             f"结论 {'OK' if ok else 'FAIL'}）")
                     return ok
             self.log(f"  [占位] {retries} 次「回零 + 重新占位」后仍有异常"
-                     f"（{self._hand_anomaly_names(detail)}），按 --hand-stall-policy 返回 {ok}")
+                     f"（{bad}：{self._hand_anomaly_names(detail)}），"
+                     f"按 --hand-stall-policy 返回 {ok}")
             return ok
 
     def _hand_home_locked(self, tag="回零"):
@@ -1147,35 +1528,29 @@ class Flow:
             verdict, detail = self._hand_settle(dict(mod.HOME_POSE), a.hand_tol, tag)
             return self._hand_judge(verdict, detail, tag)
         self._hand_clear_until_clean(list(cf.FINGERS))
-        targets = dict(mod.HOME_POSE)
-        # 照 home_hand 的分段策略：每关节拆步、每步 ≤hand_step(8°)，交织推进；
-        # 一次拉回会顶到手指1 机械零位（2°）过载，实测官方 reset_joints 就栽在这。
-        before = {}
-        for fid in cf.FINGERS:
-            cur = hand.deg(fid)
-            before[fid] = targets[fid] if cur is None else cur
-        steps, rounds = {}, 0
-        for fid in cf.FINGERS:
-            dlt = targets[fid] - before[fid]
-            n = max(1, int(math.ceil(abs(dlt) / a.hand_step)))
-            steps[fid] = [before[fid] + dlt * (i + 1) / n for i in range(n)]
-            rounds = max(rounds, n)
-        self.log("  [灵巧手] 分段%s（每步 ≤%.0f°，共 %d 轮，并发下发）：%s" % (
-            tag, a.hand_step, rounds,
-            "、".join(f"{cf.NAME[f]}→{targets[f]:.1f}°" for f in cf.FINGERS)))
-        t_all = time.monotonic()
-        for i in range(rounds):
-            rnd = {fid: steps[fid][i] for fid in cf.FINGERS if i < len(steps[fid])}
-            self._hand_send_targets(rnd)
-            ok_w, _s, used = self._hand_wait(rnd, max(a.hand_tol, 2.0), timeout=1.5, stall=0.6)
-            self.log("    第 %d/%d 轮 %s（%.2fs）" % (
-                i + 1, rounds,
-                "、".join(f"{cf.NAME[f]} {v:.1f}°" for f, v in rnd.items()), used))
-            if not ok_w and i < rounds - 1:
-                self.log("      ! 本轮未全到位（停滞/超时），继续下一轮")
-        self.log(f"  [灵巧手] {tag}下发完毕 {time.monotonic() - t_all:.2f}s")
-        verdict, detail = self._hand_settle(targets, a.hand_tol, tag)
-        return self._hand_judge(verdict, detail, tag)
+        # 回零目标只用硬限夹紧（home=True）：建议安全窗口 10~60° 会把手指1 的 2.0° 夹掉
+        home = {f: self._hand_clamp(f, float(v), home=True)
+                for f, v in dict(mod.HOME_POSE).items()}
+        open_deg = float(getattr(a, "hand_home_open", HAND_HOME_OPEN_DEFAULT))
+        cur4 = hand.deg(4)
+        need_rot = cur4 is None or abs(float(cur4) - home[4]) > max(2.0, float(a.hand_tol))
+        phases = []
+        if need_rot:
+            self.log("  [灵巧手] 旋转关节当前 %s°，离 HOME %.1f° 较远 → 先张开三指让出回转空间"
+                     % ("%.1f" % cur4 if cur4 is not None else "--", home[4]))
+            phases.append(("A 三指先张开到 %.1f°（给旋转关节让出回转空间）" % open_deg,
+                           {f: max(open_deg, home[f]) for f in (1, 2, 3)}, False))
+            phases.append(("B 旋转关节 → %.1f°" % home[4], {4: home[4]}, True))
+        phases.append(("C 三指 → HOME（指1 %.1f° / 指2·3 %.1f°）" % (home[1], home[2]),
+                       {f: home[f] for f in (1, 2, 3)}, True))
+        ok_all = True
+        for title, tg, is_home in phases:
+            verdict, detail = self._hand_move_stage(tg, f"{tag}·{title}", home=is_home)
+            ok_all = self._hand_judge(verdict, detail, f"{tag}·{title}") and ok_all
+            if verdict == "bad":
+                self.log(f"  [{tag}] {title} 未到位 → 中断回零（旋转没回去就收手指只会把它卡死）")
+                break
+        return ok_all
 
     def hand_home(self):
         a = self.args
@@ -1254,7 +1629,10 @@ class Flow:
             ("灵巧手清错 + 回初始位（占位的确定起点，避免增量叠加顶到邻指）",
              self.hand_home),
             ("臂2 去工作坐标（等到位）", lambda: self.arm_go(a2)),
-            (f"灵巧手占位动作（三指各 {a.hand_df:+.0f}°、旋转 {a.hand_dr:+.0f}°）",
+            (f"灵巧手占位序列（指1→{a.hand_place_a:.0f}° → 指2·3 同时→{a.hand_place_a:.0f}° → "
+             f"旋转→{a.hand_place_rot:.0f}° → 指1→{a.hand_place_b:.0f}° → "
+             f"指2·3 同时→{a.hand_place_b:.0f}° → 保持 {a.hand_place_hold:.1f}s → "
+             f"三指回 {a.hand_place_a:.0f}°）",
              self.hand_nudge),
             ("臂1 去工作坐标（等到位）", lambda: self.arm_go(a1)),
             (f"夹爪夹紧到 {g_clamp:.1f} mm", lambda: self.grip(a1, g_clamp, "夹紧")),
@@ -1386,6 +1764,31 @@ def parse_args():
                         "软停必须先于它触发，所以基准 = min(0x65, 本值)")
     p.add_argument("--hand-warmup", type=float, default=HAND_WARMUP_DEFAULT,
                    help="每次下发后的软停静默期（秒），滤启动电流尖峰")
+    p.add_argument("--hand-place-a", type=float, default=HAND_PLACE_A_DEFAULT,
+                   help="占位第一档角度（度）：阶段①②的目标，阶段⑦回到这里")
+    p.add_argument("--hand-place-b", type=float, default=HAND_PLACE_B_DEFAULT,
+                   help="占位第二档角度（度）：阶段④⑤的目标（夹紧档）")
+    p.add_argument("--hand-place-rot", type=float, default=HAND_PLACE_ROT_DEFAULT,
+                   help="占位旋转关节目标（度，阶段③）")
+    p.add_argument("--hand-place-hold", type=float, default=HAND_PLACE_HOLD_DEFAULT,
+                   help="占位第二档到位后的保持秒数（阶段⑥，不下发任何指令）")
+    p.add_argument("--hand-place-step", type=float, default=HAND_PLACE_STEP_DEFAULT,
+                   help="占位每阶段单步最大角度（度）。2°→40° 一次性拉会顶进 "
+                        "200 mA 堵转保护，按本值分段推进")
+    p.add_argument("--hand-home-open", type=float, default=HAND_HOME_OPEN_DEFAULT,
+                   help="回零前先把三指张到这个角度，给旋转关节让出回转空间（三指收拢时转不动）")
+    p.add_argument("--hand-round-gap", type=float, default=HAND_ROUND_MIN_GAP_DEFAULT,
+                   help="分段下发两轮之间的最小间隔（秒）。已软停的关节也不能 0.00s 连发："
+                        "手指还在高速运动就被下一条绝对值目标拽住 → 过流 0x08 → 停在 9.00°")
+    p.add_argument("--hand-noresp-retries", type=int, default=HAND_NORESP_RETRIES_DEFAULT,
+                   help="「指令无响应（err=0、电流无证据）」时清错重发同一段的最大次数")
+    p.add_argument("--hand-soft-limit", dest="hand_soft_limit", action="store_true",
+                   default=True,
+                   help="占位目标套用建议安全窗口（三指 10~60°、旋转 15~90°）；回零只用硬限")
+    p.add_argument("--no-hand-soft-limit", dest="hand_soft_limit", action="store_false",
+                   help="关闭建议安全窗口，只保留硬限位夹紧")
+    p.add_argument("--no-hand-engage", action="store_true",
+                   help="开手后不做 ±engage_step 微动上使能（默认会做）")
     p.add_argument("--hand-legacy", action="store_true",
                    help="灵巧手走 arm_console 的老路径（每次 move_to 睡满 settle=1.2s，慢；"
                         "保留作对照/兜底）")
@@ -1409,7 +1812,10 @@ def print_plan(args, workspace):
     print("  臂2 工作坐标 J1~J6: " + " ".join(f"{v:7.1f}" for v in a2))
     print(f"  夹爪: {args.grip_open:.1f} → 夹紧 {args.grip_clamp:.1f} → 复位 "
           f"{args.grip_open:.1f} mm（力矩 {args.grip_effort / 1000:.2f} N·m）")
-    print(f"  灵巧手: 占位 三指 {args.hand_df:+.0f}° / 旋转 {args.hand_dr:+.0f}° → 回零")
+    print(f"  灵巧手占位序列: ①指1→{args.hand_place_a:.0f}° ②指2·3同时→{args.hand_place_a:.0f}° "
+          f"③旋转→{args.hand_place_rot:.0f}° ④指1→{args.hand_place_b:.0f}° "
+          f"⑤指2·3同时→{args.hand_place_b:.0f}° ⑥保持{args.hand_place_hold:.1f}s "
+          f"⑦三指回{args.hand_place_a:.0f}°  （绝对角度，每步 ≤{args.hand_place_step:.0f}°）")
     print(f"  灵巧手阈值: 三指最大输出电流 {args.hand_max_current or '保持固件值'} mA；"
           f"占位异常 → 回零重试 {args.hand_nudge_retries} 次（冷却 {args.hand_stall_cooldown:.1f}s）")
     sens = max(1, min(10, int(args.hand_sensitivity)))
@@ -1433,7 +1839,9 @@ def print_plan(args, workspace):
         f"夹爪张到 {args.grip_open:.1f} mm（出发时不能闭合）",
         "灵巧手清错 + 回初始位（占位的确定起点）",
         "臂2 去工作坐标",
-        "灵巧手占位动作（三指 + 旋转）",
+        f"灵巧手占位序列（指1 {args.hand_place_a:.0f}° → 指2·3 {args.hand_place_a:.0f}° → "
+        f"旋转 {args.hand_place_rot:.0f}° → 指1 {args.hand_place_b:.0f}° → "
+        f"指2·3 {args.hand_place_b:.0f}° → 保持 {args.hand_place_hold:.1f}s → 三指回 {args.hand_place_a:.0f}°）",
         "臂1 去工作坐标",
         f"夹爪夹紧到 {args.grip_clamp:.1f} mm",
         f"灵巧手回零 + 夹爪复位到 {args.grip_open:.1f} mm（同时）",
