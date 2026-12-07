@@ -10,9 +10,9 @@
 不改原文件）。启动时不发任何运动指令，必须先按 e 上使能。
 
 工作位置默认值（可用键盘 t 改、w 存到 workspace.json、--set 临时覆盖）：
-  臂1: 轴1 -90  轴2 0  轴3 -26  轴4 33  轴5 2.5  轴6 -0.5
-  臂2: 轴1 -7   轴2 -3 轴3 -45  轴4 59  轴5 9    轴6 -102
-       （臂2 由 2026-12-06 控制台截图四舍五入到整数度得到）
+  臂1: 轴1 -90  轴2 0  轴3 -25  轴4 30  轴5 2.5  轴6 -0.5
+  臂2: 轴1 0    轴2 0  轴3 -45  轴4 60  轴5 10   轴6 -90
+       （以 workspace.json 为准；臂2 J2 不能为负，SDK 命令限位 [0,180]）
 
 运动策略（与原版 SDK 回零同一套流程）：
   - 去工作位置 = 一次直发：ModeCtrl(CAN/MOVEJ/速度%) -> 0.5s 连发 JointCtrl(六轴目标)
@@ -43,7 +43,7 @@
   python cli/arm/goto_workspace.py --arm arm1 --zero --enable   # SDK 原版回零
   python cli/arm/goto_workspace.py --arm arm1 --status          # 只读
   python cli/arm/goto_workspace.py --arm arm2 --go --dry-run     # 只打印计划
-  python cli/arm/goto_workspace.py --arm arm2 --set "-7,-3,-45,59,9,-102" --go
+  python cli/arm/goto_workspace.py --arm arm2 --set "0,0,-45,60,10,-90" --go
 
 板端（RDK X5）示例：
   python3 goto_workspace.py --arm arm1 --channel can_arm1 --interface socketcan
@@ -75,12 +75,12 @@ WORKSPACE_FILE = HERE / "workspace.json"
 
 ARMS = ("arm1", "arm2")
 DEFAULT_WORKSPACE = {
-    "arm1": [-90.0, 0.0, -26.0, 33.0, 2.5, -0.5],
-    "arm2": [-7.0, 0.0, -45.0, 59.0, 9.0, -102.0],
+    "arm1": [-90.0, 0.0, -25.0, 30.0, 2.5, -0.5],
+    "arm2": [0.0, 0.0, -45.0, 60.0, 10.0, -90.0],
 }
 WORKSPACE_NOTE = {
-    "arm1": "用户给定的工作位置（初始工作坐标）",
-    "arm2": "由 2026-12-06 控制台截图得到，J2 截图 -3.369 修正为 0.0"
+    "arm1": "用户给定的工作位置（初始工作坐标）；2026-12-07 调整 J3=-25 / J4=30",
+    "arm2": "2026-12-07 调整 J1=0 / J4=60 / J5=10 / J6=-90；J2 保持 0.0"
             "（SDK 命令限位 [0,180]，负值命令会被固件整条拒绝）",
 }
 CHANNEL_DEFAULT = {"arm1": "can_arm1", "arm2": "can_arm2"}

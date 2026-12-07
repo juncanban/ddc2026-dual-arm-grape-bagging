@@ -665,6 +665,327 @@ def read_status():
 
 
 # ---------------------------------------------------------------------------
+# 灵巧手 + 13 步固定流程（2026-12-07 新增）
+# 复用板端 cli/arm/arm_console.py 的 hand_open 与 dual_arm_flow.py 的 JimHandCmd，
+# 流程标题/顺序/参数逐字对齐 dual_arm_flow.Flow.build_plan（已实机调试通过）。
+# ---------------------------------------------------------------------------
+HAND = None                 # JimHandCmd 实例（懒加载）
+HAND_ERR = ""               # 懒加载失败原因，避免每次重试都重新打开 ZLG 盒
+HAND_LOCK = threading.RLock()
+
+FLOW_PARAMS = {
+    "open": 50.0, "clamp": 0.0, "hold": 0.0,
+    "f1": 30.0, "a": 40.0, "b": 40.0, "rot": 40.0,
+    "hand_speed": 150.0,       # move_finger 速度参数：0=不限速，150≈中速，抑制超调
+    "hand_max_step": 10.0,     # 三指实测：10° 分步跟随最稳，大角度分多次下发
+    "home": {"f1": 2.0, "f2": 0.0, "f3": 0.0, "r": 20.0},
+}
+DEFAULT_FLOW_PARAMS = json.loads(json.dumps(FLOW_PARAMS))
+FLOW_FAST = True
+FLOW_TARGETS = {}           # 手动微调覆盖：{"arm1": [6轴], "arm2": [6轴]}
+
+FLOW_TITLES = [
+    "两臂同时上使能",
+    "臂1 回 0 位（先回臂1，不动夹爪）",
+    "臂2 回 0 位（臂1 到位后才动臂2，避免碰撞）",
+    "夹爪张到 50.0 mm（初始行程，出发时不能闭合）",
+    "灵巧手清错 + 回初始位（占位的确定起点，避免增量叠加顶指）",
+    "臂2 去工作坐标（等到位）",
+    "灵巧手占位序列（指1→30° 指2·3→40° 旋转→40° 指1→30° 指2·3→40° "
+    "保持 1.0s 指1回 30°/指2·3回 40°）",
+    "臂1 去工作坐标（等到位）",
+    "夹爪夹紧到 0.0 mm",
+    "夹爪夹紧后保持 1.0s",
+    "灵巧手回零 + 夹爪复位到 50.0 mm（同时）",
+    "臂1 回 0 位（先回臂1）",
+    "臂2 回 0 位",
+]
+
+
+def flow_workspace():
+    """工作坐标：优先 workspace.json（真源），退化到 flow.json / 内置默认。"""
+    default = {"arm1": [-90.0, 0.0, -25.0, 30.0, 2.5, -0.5],
+               "arm2": [0.0, 0.0, -45.0, 60.0, 10.0, -90.0]}
+    for name in ("workspace.json", "flow.json"):
+        p = ROOT / "cli" / "arm" / name
+        if not p.is_file():
+            continue
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            out = {}
+            for arm in ARMS:
+                rec = d.get(arm) or {}
+                vals = rec.get("angles", rec.get("work"))
+                if vals and len(vals) == 6:
+                    out[arm] = [float(v) for v in vals]
+            if len(out) == 2:
+                return {**out, **FLOW_TARGETS}
+        except Exception:  # noqa: BLE001
+            pass
+    return {**default, **FLOW_TARGETS}
+
+
+def _hand_cmd():
+    """懒加载灵巧手；失败时记录原因，让流程可用「跳过本步」继续。"""
+    global HAND, HAND_ERR
+    with HAND_LOCK:
+        if HAND is not None:
+            return HAND
+        if HAND_ERR:
+            raise RuntimeError(HAND_ERR)
+        try:
+            armdir = ROOT / "cli" / "arm"
+            if str(armdir) not in sys.path:
+                sys.path.insert(0, str(armdir))
+            import arm_console as AC
+            import dual_arm_flow as DAF
+            # 10° 分步 + 中速已抑制超调；确认窗口压到 0.45s，避免每块空等
+            DAF.JIM_SETTLE = 0.45
+            DAF.JIM_CMD_GAP = 0.12
+            _, hand = AC.hand_open()
+            hand.enabled = False
+            jc = DAF.JimHandCmd(hand, log=lambda *a, **k: None, err_cache={})
+            _orig_send = jc._send
+            def _speed_send(fid, deg, mode=DAF.JIM_MODE_JOINT_POS, arg2=0):
+                # 0=不限速会超调；统一换成可调中速
+                return _orig_send(fid, deg, mode, int(FLOW_PARAMS["hand_speed"]))
+            jc._send = _speed_send
+            jc.enable()
+            HAND = jc
+            return jc
+        except Exception as exc:  # noqa: BLE001
+            HAND_ERR = "灵巧手未就绪：%s: %s" % (type(exc).__name__, exc)
+            raise RuntimeError(HAND_ERR)
+
+
+def hand_status():
+    jc = _hand_cmd()
+    out = {"joints": [], "err": 0, "cur": 0}
+    for fid in (1, 2, 3, 4):
+        s = jc.snap(fid)
+        out["joints"].append(float(jc.deg(fid) or 0.0))
+        out["err"] |= int(s.get("err") or 0)
+        out["cur"] = max(out["cur"], int(s.get("cur") or 0))
+    return out
+
+
+def _flow_arm_to(arm, targets, speed=35):
+    """六轴一次直发 + 等到位。快速模式：更高速度、1.0° 容差、4s 上限、30ms 轮询。"""
+    piper = _check_arm(arm)
+    _require_enabled(piper)
+    for i, (v, (lo, hi)) in enumerate(zip(targets, TOGGLE.JOINT_LIMITS_DEG)):
+        if not (lo - STEP_EPS <= v <= hi + STEP_EPS):
+            raise RuntimeError("%s 轴%d 目标 %.1f° 超出 SDK 命令限位 [%.0f, %.0f]"
+                               % (arm, i + 1, v, lo, hi))
+    _send_joint_targets(piper, list(targets), speed, 0.5)
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < (4.0 if FLOW_FAST else 8.0):
+        now = TOGGLE.joint_feedback_deg(piper)
+        if now and all(abs(now[i] - targets[i]) <= (1.0 if FLOW_FAST else 0.5) for i in range(6)):
+            return True
+        time.sleep(0.03 if FLOW_FAST else 0.08)
+    return False
+
+
+def _hand_move(jc, fid, deg):
+    """固定手速 + 10° 分步（三指实测最稳）；失败后隔 0.3s 补一次。"""
+    target = float(deg)
+    cur = jc.deg(fid)
+    step = max(3.0, min(20.0, float(FLOW_PARAMS["hand_max_step"])))
+    if cur is None or abs(target - cur) <= step:
+        points = [target]
+    else:
+        n = int(abs(target - cur) / step) + 1
+        points = [cur + (target - cur) * i / n for i in range(1, n + 1)]
+    ok = True
+    for pt in points:
+        ok = bool(jc.move_to(fid, pt)) and ok
+        time.sleep(0.05)
+    if not ok:
+        time.sleep(0.3)
+        ok = bool(jc.move_to(fid, target))
+    return ok
+
+
+def _flow_hand_home():
+    jc = _hand_cmd()
+    jc.clear_error(quiet=True)
+    time.sleep(0.3)
+    jc.home()          # 官方 reset_joints 后 2.5s 等待不能省
+    time.sleep(0.3)
+    ok = True
+    for fid, key in ((1, "f1"), (2, "f2"), (3, "f3"), (4, "r")):
+        ok = _hand_move(jc, fid, FLOW_PARAMS["home"][key]) and ok
+        time.sleep(0.1)
+    return ok
+
+
+def _flow_hand_place():
+    jc = _hand_cmd()
+    p = FLOW_PARAMS
+    stages = [
+        {1: p["f1"]}, {2: p["a"], 3: p["a"]}, {4: p["rot"]},
+        {1: p["f1"]}, {2: p["b"], 3: p["b"]}, None,
+        {1: p["f1"], 2: p["a"], 3: p["a"]},
+    ]
+    ok = True
+    for targets in stages:
+        if targets is None:
+            time.sleep(p["hold"])
+            continue
+        time.sleep(0.1)
+        for fid, deg in targets.items():
+            ok = _hand_move(jc, fid, deg) and ok
+    return ok
+
+
+def _flow_gripper(target):
+    """夹爪：底层等待超时也以实测行程复核，避免已到位却误判失败。"""
+    if act_gripper("arm1", target_mm=target):
+        return True
+    try:
+        fb = TOGGLE.gripper_feedback(_check_arm("arm1"))
+        return fb is not None and abs(fb[0] - target) <= 1.5
+    except Exception:
+        return False
+
+
+def flow_step(idx):
+    """执行第 idx 步，返回 (ok, detail)。所有动作在 LOCK 内串行。"""
+    p = FLOW_PARAMS
+    w = flow_workspace()
+    with LOCK:
+        if idx == 1:
+            return bool(act_enable("all")), ""
+        if idx == 2:
+            return _flow_arm_to("arm1", [0.0] * 6), ""
+        if idx == 3:
+            return _flow_arm_to("arm2", [0.0] * 6), ""
+        if idx == 4:
+            return _flow_gripper(p["open"]), ""
+        if idx == 5:
+            return _flow_hand_home(), ""
+        if idx == 6:
+            return _flow_arm_to("arm2", w["arm2"]), ""
+        if idx == 7:
+            return _flow_hand_place(), ""
+        if idx == 8:
+            return _flow_arm_to("arm1", w["arm1"]), ""
+        if idx == 9:
+            return _flow_gripper(p["clamp"]), ""
+        if idx == 10:
+            time.sleep(p["hold"])
+            return True, ""
+        if idx == 11:
+            ok_g = _flow_gripper(p["open"])
+            try:
+                ok_h = _flow_hand_home()
+            except Exception as exc:  # noqa: BLE001
+                return False, "灵巧手回零失败：%s" % exc
+            return ok_g and ok_h, ""
+        if idx == 12:
+            return _flow_arm_to("arm1", [0.0] * 6), ""
+        if idx == 13:
+            return _flow_arm_to("arm2", [0.0] * 6), ""
+    return False, "未知步骤 %s" % idx
+
+
+class FlowState:
+    def __init__(self):
+        self.mode = "idle"          # idle / running / fault / done
+        self.idx = 0
+        self.total = len(FLOW_TITLES)
+        self.fail_detail = ""
+        self.lines = []             # (idx, title, ok/str, cost, detail)
+        self.halt = threading.Event()
+        self.thread = None
+        self.t0 = 0.0
+        self.elapsed = 0.0      # 只累计动作耗时，不含单步暂停的人工等待
+        self.active = 0.0
+        self.step_mode = True           # 默认单步调试：每步执行前暂停，确认后放行
+        self._pause = threading.Event()
+        self._pause.set()
+
+    def set_step_mode(self, on):
+        self.step_mode = bool(on)
+        if not self.step_mode:
+            self._pause.set()
+
+    def next_step(self):
+        self._pause.set()
+
+    def snapshot(self):
+        return {
+            "ok": True, "mode": self.mode, "idx": self.idx, "total": self.total,
+            "step_mode": self.step_mode,
+            "fail_detail": self.fail_detail, "elapsed": round(self.elapsed, 1),
+            "lines": [{"i": i, "title": t, "result": r,
+                       "cost": round(c, 1), "detail": d}
+                      for i, t, r, c, d in self.lines[-20:]],
+        }
+
+    def _run(self, start_idx):
+        self.mode = "running"
+        self.t0 = time.monotonic()
+        i = start_idx
+        while i <= self.total:
+            if self.halt.is_set():
+                self.mode = "idle"
+                self.elapsed = self.active
+                return
+            if self.step_mode:
+                self.mode = "paused"
+                self._pause.clear()
+                self._pause.wait()
+                if self.halt.is_set():
+                    self.mode = "idle"
+                    self.elapsed = self.active
+                    return
+                self.mode = "running"
+            t0 = time.monotonic()
+            try:
+                ok, detail = flow_step(i)
+            except Exception as exc:  # noqa: BLE001
+                ok, detail = False, "%s: %s" % (type(exc).__name__, exc)
+            cost = time.monotonic() - t0
+            self.active += cost
+            result = "ok" if ok else "FAIL"
+            self.lines.append((i, FLOW_TITLES[i - 1], result, cost, detail))
+            self.idx = i
+            self.elapsed = self.active
+            if not ok:
+                self.mode = "fault"
+                self.fail_detail = detail or FLOW_TITLES[i - 1] + " 未完成"
+                return
+            i += 1
+        self.mode = "done"
+        with HAND_LOCK:
+            if HAND is not None:
+                try:
+                    HAND.clear_error(quiet=True)   # 收尾清掉 0x08 缓存位
+                except Exception:
+                    pass
+        self.elapsed = self.active
+
+    def start(self, start_idx, keep_log=False):
+        if self.thread and self.thread.is_alive():
+            raise RuntimeError("流程正在运行")
+        if not keep_log:
+            self.lines = []
+        self.fail_detail = ""
+        self.halt.clear()
+        self.active = 0.0
+        self.elapsed = 0.0
+        self._pause.set()
+        self.idx = start_idx - 1
+        self.thread = threading.Thread(target=self._run, args=(start_idx,), daemon=True)
+        self.thread.start()
+
+
+FS = FlowState()
+
+
+# ---------------------------------------------------------------------------
 # HTTP
 # ---------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
@@ -704,6 +1025,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
             return self._send(200, html, "text/html; charset=utf-8")
+        if path in ("/console.html", "/console"):
+            html = (ROOT / "web" / "console.html").read_text(encoding="utf-8")
+            return self._send(200, html, "text/html; charset=utf-8")
         if not self._authorized():
             return self._send(401, {"ok": False, "error": "token 无效"})
         if path == "/api/health":
@@ -730,6 +1054,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, **read_status()})
             except Exception as e:
                 return self._send(500, {"ok": False, "error": str(e)})
+        if path == "/api/flow/status":
+            return self._send(200, {"ok": True, **FS.snapshot()})
+        if path == "/api/flow/plan":
+            return self._send(200, {"ok": True, "titles": FLOW_TITLES,
+                                    "params": FLOW_PARAMS,
+                                    "workspace": flow_workspace(),
+                                    "targets": FLOW_TARGETS,
+                                    "step_mode": FS.step_mode})
+        if path == "/api/hand/status":
+            try:
+                return self._send(200, {"ok": True, **hand_status()})
+            except Exception as e:
+                return self._send(200, {"ok": False, "error": str(e)})
         return self._send(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
@@ -744,8 +1081,13 @@ class Handler(BaseHTTPRequestHandler):
         action = path.replace("/api/", "", 1)
         global LAST_NOTE
         LAST_NOTE = ""
-        if action not in ("jog_start", "jog_stop", "stop"):
+        if action not in ("jog_start", "jog_stop", "stop") and \
+                not action.startswith(("flow/", "hand/")):
             stop_continuous(send_hold=False)
+        if action.startswith("flow/"):
+            return self._flow_action(action[5:], body)
+        if action.startswith("hand/"):
+            return self._hand_action(action[5:], body)
         try:
             if action == "estop":
                 # 急停必须抢占：不排在其他运动指令的锁后面，直接发失能帧
@@ -795,6 +1137,133 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._send(400, {"ok": False, "error": f"{type(e).__name__}: {e}"})
 
+    # ---- 灵巧手 ----
+    def _hand_action(self, name, body):
+        try:
+            with HAND_LOCK:
+                if name == "status":
+                    result = hand_status()
+                elif name == "jog":
+                    fid = int(body.get("fid"))
+                    if fid not in (1, 2, 3, 4):
+                        raise ValueError("fid 必须是 1~4")
+                    _hand_cmd().jog(fid, float(body.get("delta")))
+                    result = hand_status()
+                elif name == "move":
+                    jc = _hand_cmd()
+                    fid = int(body.get("fid"))
+                    if fid not in (1, 2, 3, 4):
+                        raise ValueError("fid 必须是 1~4")
+                    if not _hand_move(jc, fid, float(body.get("deg"))):
+                        raise RuntimeError("手指未到位")
+                    result = hand_status()
+                elif name == "home":
+                    jc = _hand_cmd()
+                    jc.clear_error(quiet=True)
+                    jc.home()
+                    result = hand_status()
+                elif name == "clear":
+                    _hand_cmd().clear_error(quiet=True)
+                    result = hand_status()
+                elif name == "reset":
+                    # ZLG 盒曾被占用/未插好时，清掉缓存的失败原因重新加载
+                    global HAND, HAND_ERR
+                    HAND = None
+                    HAND_ERR = ""
+                    result = hand_status()
+                elif name == "enable":
+                    _hand_cmd().enable()
+                    result = hand_status()
+                elif name == "disable":
+                    _hand_cmd().disable()
+                    result = hand_status()
+                else:
+                    return self._send(404, {"ok": False, "error": "not found"})
+            return self._send(200, {"ok": True, "action": "hand/" + name, **result})
+        except Exception as e:
+            return self._send(400, {"ok": False, "error": f"{type(e).__name__}: {e}"})
+
+    # ---- 13 步固定流程 ----
+    def _flow_action(self, name, body):
+        try:
+            if name == "start":
+                # 二次确认：前端必须显式带 confirm=1，避免误触发一长串动作
+                if body.get("confirm") != 1:
+                    raise RuntimeError("缺少二次确认（confirm=1）")
+                if FS.thread and FS.thread.is_alive():
+                    raise RuntimeError("流程正在运行")
+                if "step_mode" in body:
+                    FS.set_step_mode(bool(body["step_mode"]))
+                FS.start(int(body.get("idx", 1)))
+                return self._send(200, {"ok": True, **FS.snapshot()})
+            if name == "target":
+                arm = body.get("arm")
+                if arm not in ARMS:
+                    raise RuntimeError("arm 必须是 arm1/arm2")
+                angles = body.get("angles")
+                if angles is not None:
+                    if len(angles) != 6:
+                        raise RuntimeError("angles 必须是 6 个数")
+                    vals = [float(v) for v in angles]
+                else:
+                    vals = list(flow_workspace()[arm])
+                    j = int(body.get("joint")) - 1
+                    if not 0 <= j < 6:
+                        raise RuntimeError("joint 必须是 1~6")
+                    vals[j] = float(body["value"])
+                FLOW_TARGETS[arm] = vals
+                return self._send(200, {"ok": True, "workspace": flow_workspace(),
+                                        "targets": FLOW_TARGETS})
+            if name == "reset_target":
+                FLOW_TARGETS.clear()
+                return self._send(200, {"ok": True, "workspace": flow_workspace(),
+                                        "targets": FLOW_TARGETS})
+            if name == "param":
+                params = body.get("params") or {}
+                for key, val in params.items():
+                    if key == "home" and isinstance(val, dict):
+                        for hk, hv in val.items():
+                            if hk in FLOW_PARAMS["home"]:
+                                FLOW_PARAMS["home"][hk] = float(hv)
+                    elif key in FLOW_PARAMS and isinstance(FLOW_PARAMS[key], (int, float)):
+                        FLOW_PARAMS[key] = float(val)
+                return self._send(200, {"ok": True, "params": FLOW_PARAMS})
+            if name == "reset_param":
+                for key, val in DEFAULT_FLOW_PARAMS.items():
+                    FLOW_PARAMS[key] = dict(val) if isinstance(val, dict) else val
+                return self._send(200, {"ok": True, "params": FLOW_PARAMS})
+            if name == "mode":
+                FS.set_step_mode(bool(body.get("on")))
+                return self._send(200, {"ok": True, **FS.snapshot()})
+            if name == "next":
+                FS.next_step()
+                return self._send(200, {"ok": True, **FS.snapshot()})
+            if name == "retry":
+                if FS.mode != "fault":
+                    raise RuntimeError("当前不在故障模式")
+                with HAND_LOCK:
+                    if HAND is not None:
+                        HAND.clear_error(quiet=True)
+                FS.start(FS.idx, keep_log=True)
+                return self._send(200, {"ok": True, **FS.snapshot()})
+            if name == "skip":
+                if FS.mode != "fault":
+                    raise RuntimeError("当前不在故障模式")
+                nxt = FS.idx + 1
+                if nxt > FS.total:
+                    FS.mode = "done"
+                else:
+                    FS.start(nxt, keep_log=True)
+                return self._send(200, {"ok": True, **FS.snapshot()})
+            if name == "stop":
+                FS.next_step()      # 若停在单步暂停处，先放行线程再急停
+                FS.halt.set()
+                act_estop()
+                return self._send(200, {"ok": True, **FS.snapshot()})
+            return self._send(404, {"ok": False, "error": "not found"})
+        except Exception as e:
+            return self._send(400, {"ok": False, "error": f"{type(e).__name__}: {e}"})
+
 
 def main():
     ap = argparse.ArgumentParser(description="双臂 PiPER-X Web 控制桥接服务")
@@ -828,6 +1297,8 @@ def main():
     print("[WEB] API: /api/status /api/limits /api/enable /api/disable /api/zero "
           "/api/joint /api/jog_start /api/jog_stop /api/jog /api/stop "
           "/api/gripper /api/estop")
+    print("[WEB] 灵巧手: /api/hand/status|jog|home|clear|enable|disable  "
+          "流程: /api/flow/status|plan|start|retry|skip|stop (13 步)")
     print(f"[WEB] 连续点动: 后端 {round(CONT_PERIOD_S * 1000)}ms/步 {CONT_STEP_DEG}°；"
           f"调试单步硬上限 {DEBUG_MAX_STEP_CEILING:.0f}°")
     if args.token:

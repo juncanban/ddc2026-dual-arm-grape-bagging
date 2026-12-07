@@ -27,6 +27,41 @@ python -m py_compile cli/*.py cli/arm/*.py cli/hand/*.py web/*.py rdk_x5/*.py
 
 > 板端部署根为 `~/piper_test/`（本次实机 `root@10.10.2.14` 即 `/root/piper_test/`）；`rdk_x5/` 内嵌 `.venv`，**位置不可移动**。
 
+## 极简数字键盘控制台（默认测试模式）
+
+`cli/arm/piper_console.py` —— 启动即进入测试模式，全程只用数字键盘单键操作，底部常驻键位提示，日志极简：
+
+```bash
+# 板端
+cd /root/piper_test && rdk_x5/.venv/bin/python cli/arm/piper_console.py
+# 本地演示 / 自测（不连 CAN、不发任何硬件指令）
+python cli/arm/piper_console.py --sim --plain --keys '9|~'
+```
+
+| 键 | 功能 | 键 | 功能 |
+| --- | --- | --- | --- |
+| `NumLock` / `Esc` / `q` | 安全退出 | `/` `*` | 切设备 ◀ ▶（a1 / a2 / g / h） |
+| `1`–`6` | 选轴（臂 J1–J6、手 f1–r、夹爪行程） | `-` `+` | 点动 ∓/±step |
+| `.` | 步长循环 0.1→1→5→10（按设备各自记忆） | `7` | 状态一行 |
+| `8` | 回基准位 | `9` | 跑流程（Enter 确认 / 0 取消，8 步） |
+| `Enter` | 存当前位姿进 `flow.json` | `0` | 软急停（保位保使能，不掉力） |
+
+故障模式下键位自动变为 `+` 清错重试 / `-` 跳过本步 / `0` 急停。点位文件为 `cli/arm/flow.json`（与 `workspace.json` 的工作坐标保持一致），底层 SDK 流水账写入 `log/piper_console_<时间戳>.log`。安全约定与 `arm_console.py` 一致：两臂固定 `can_arm1` / `can_arm2`，一次只驱动当前选中的一条臂；不跑官方 `can_activate.sh` / `can_config.sh`。
+
+### 笔记本浏览器版（极简 HTML）
+
+`web/console.html` —— 数字键盘 UI 的浏览器版，X5 跑现有 Web 服务、笔记本 `file://` 直接打开页面即可控制（按键走 HTTP，不落盘任何脚本到笔记本之外）：
+
+```bash
+# X5：启动 Web 桥接（局域网必须配 token）
+cd /root/piper_test && rdk_x5/.venv/bin/python web/server.py --host 0.0.0.0 --port 8080 --token piper
+# 笔记本浏览器：双击打开 web/console.html，地址填 http://10.10.2.14:8080 + token
+# 本地无硬件演示：
+python web/server.py --demo --port 8080
+```
+
+快速版键位与 TUI 相同（两臂 + 夹爪）：`/` `*` 切设备、`1-6` 选轴、`-/+` 点动（步长 >5° 自动走调试通道）、`.` 步长循环、`7` 状态、`8` 回基准（六轴逐个 →0，不动夹爪）、`0` 急停（立即失能掉力）、`Esc/q` 安全收工（两臂回零 → 夹爪 50mm → 失能）。`9` 跑流程 / `Enter` 存点与灵巧手为完整版预留键位（置灰提示）。服务端仅支持单会话串行指令，多开页面会互相打断连续点动。
+
 ## 产品手册
 
 [`docs/PiPER-X产品手册.md`](docs/PiPER-X产品手册.md) 为 PiPER-X 产品手册全文（V1.1.0，2026-01-25 定稿），

@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiPER 极简数字键盘控制台 · 完整版</title>
+<style>
+:root {
+  --bg: #10151a; --card: #171e24; --line: #2a343d; --text: #dfe7ec; --dim: #8fa0ab;
+  --dev: #3a4148;        /* NumLock / 切设备 / 步长：灰 */
+  --jog: #0e6e5c;        /* 点动 −/+：深青绿 */
+  --flow: #8a5a2b;       /* 状态 / 回基准 / 流程：琥珀 */
+  --axis: #2456a8;       /* 选轴 1-6：蓝 */
+  --estop: #b3392f;      /* 急停 0：红 */
+  --save: #6b7a2a;       /* 存点 / 确认：橄榄绿 */
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
+  display: flex; justify-content: center; padding: 14px;
+}
+.wrap { width: 560px; max-width: 100%; }
+h1 { font-size: 17px; margin: 2px 0 10px; font-weight: 600; }
+h1 small { color: var(--dim); font-weight: 400; margin-left: 8px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+label { color: var(--dim); font-size: 12px; }
+input {
+  background: #0c1116; border: 1px solid var(--line); color: var(--text);
+  border-radius: 8px; padding: 6px 9px; font-size: 13px;
+}
+#base { flex: 1; min-width: 200px; } #token { width: 120px; }
+button {
+  cursor: pointer; border: 1px solid var(--line); background: #1d262e; color: var(--text);
+  border-radius: 8px; padding: 6px 12px; font-size: 13px;
+}
+button:hover { border-color: var(--jog); }
+button.primary { background: var(--jog); border-color: var(--jog); }
+button.warn { background: var(--estop); border-color: var(--estop); }
+button.sm { padding: 4px 9px; font-size: 12px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: #6b2a26; display: inline-block; }
+.dot.on { background: #3fae7a; }
+.warnbar {
+  background: #3a2a12; border: 1px solid #6b5220; color: #e8c88a;
+  border-radius: 10px; padding: 8px 12px; font-size: 12.5px; margin-bottom: 12px;
+}
+.hud { font-family: Consolas, "Courier New", monospace; }
+.hud .big { font-size: 15px; margin-bottom: 4px; }
+.hud .st { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hud b { color: #ffd479; font-weight: 600; }
+.hud #hudFlow { margin-top: 4px; }
+/* ── 模式提示条 ── */
+.banner { border-radius: 10px; padding: 8px 12px; font-size: 13px; margin-bottom: 12px; display: none; }
+.banner.show { display: block; }
+.banner.confirm { background: #3a2a12; border: 1px solid #6b5220; color: #e8c88a; }
+.banner.fault  { background: #3a1c18; border: 1px solid #7a3229; color: #ffb0a0; }
+.banner.done   { background: #16301f; border: 1px solid #2f6b45; color: #9fe0b5; }
+.banner b { color: #fff; }
+/* ── 13 步序列 ── */
+.seqhead { font: 12.5px Consolas, "Courier New", monospace; color: var(--dim); margin-bottom: 6px; }
+.seqhead b { color: #ffd479; font-weight: 600; }
+.seq { display: flex; flex-direction: column; gap: 1px; font: 12.5px/1.55 Consolas, "Courier New", monospace; }
+.seq .s {
+  display: grid; grid-template-columns: 24px 1fr 84px; gap: 8px; align-items: baseline;
+  padding: 2px 6px; border-radius: 6px;
+}
+.seq .s.cur { background: #24382c; outline: 1px solid #3fae7a; }
+.seq .s.ok .rs { color: #7fd6a4; }
+.seq .s.bad { background: #3a2320; }
+.seq .s.bad .rs { color: #ff8f7a; }
+.seq .no { color: var(--dim); }
+.seq .ttl { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seq .rs { color: var(--dim); text-align: right; white-space: nowrap; }
+/* ── 数字键盘 ── */
+.pad { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.key {
+  border-radius: 12px; padding: 10px 6px 8px; text-align: center; cursor: pointer;
+  border: 1px solid rgba(255,255,255,.14); background: var(--dev); user-select: none;
+  min-height: 62px; display: flex; flex-direction: column; justify-content: center;
+}
+.key:active, .key.active { filter: brightness(1.35); }
+.key .cap { font-size: 21px; font-weight: 700; letter-spacing: 1px; }
+.key .sub { font-size: 11px; color: rgba(255,255,255,.75); margin-top: 2px; }
+.key.jog   { background: var(--jog); }
+.key.flow  { background: var(--flow); }
+.key.axis  { background: var(--axis); }
+.key.estop { background: var(--estop); }
+.key.save  { background: var(--save); }
+.key.off { opacity: .38; cursor: not-allowed; }
+.key.sel { outline: 2px solid #ffd479; outline-offset: -2px; }
+/* ── 说明与日志 ── */
+.hint { color: var(--dim); font-size: 12px; }
+.hint b { color: var(--text); }
+#log {
+  font: 12px/1.7 Consolas, "Courier New", monospace;
+  background: #0a0e12; border: 1px solid var(--line); border-radius: 10px;
+  padding: 8px 10px; height: 168px; overflow-y: auto; white-space: pre-wrap;
+}
+#log .err { color: #ff8f7a; } #log .ok { color: #7fd6a4; } #log .dim { color: var(--dim); }
+#log .flow { color: #ffd479; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>PiPER 极简数字键盘控制台 <small>完整版 · 两臂 / 夹爪 / 灵巧手 / 13 步流程</small></h1>
+
+  <div class="warnbar">⚠ 上使能后机械臂带电保持位置。<b>0 = 立即失能掉力</b>，伸展姿态会下垂。确认周围空旷、支架稳固、手不在关节运动范围内。<b>9 → Enter</b> 才会一键跑 13 步流程。</div>
+
+  <div class="card">
+    <div class="row">
+      <span class="dot" id="dot"></span><label id="connText">未连接</label>
+      <input id="base" placeholder="http://10.10.2.14:8080">
+      <input id="token" type="password" placeholder="令牌(可选)">
+      <button class="primary" id="btnConn">连接</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="btnEnable">两臂使能</button>
+      <button id="btnDisable">两臂失能</button>
+      <span class="hint">启动后先「两臂使能」再点动；本页不含自动初始化。</span>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <label style="min-width:56px">灵巧手：</label>
+      <button class="sm" id="btnHandStatus">状态复查</button>
+      <button class="sm" id="btnHandClear">清错</button>
+      <button class="sm" id="btnHandEnable">使能</button>
+      <button class="sm" id="btnHandDisable">失能</button>
+      <button class="sm" id="btnHandReset">重载设备</button>
+      <span class="hint">盒被占用/未插好时点「重载设备」重新打开。</span>
+    </div>
+  </div>
+
+  <div class="card hud">
+    <div class="big">当前：<b id="hudDev">a1 臂1</b> · 轴 <b id="hudAxis">J1</b> · 步长 <b id="hudStep">1.0°</b></div>
+    <div class="st" id="hudState">--</div>
+    <div class="st" id="hudFlow">流程：待机 · 按 9 查看 / 执行 13 步</div>
+  </div>
+
+  <div class="banner" id="banner"></div>
+
+  <div class="card">
+    <div class="seqhead" id="seqHead">13 步默认序列 · <b>连接后加载</b></div>
+    <div class="seq" id="seq"><div class="hint">（未加载：连接服务后自动读取 /api/flow/plan）</div></div>
+  </div>
+
+  <div class="card" style="margin-top:12px">
+    <div class="row" style="flex-wrap:wrap;gap:6px">
+      <b>流程微调</b>
+      <button class="sm" id="btnStepMode">单步模式：开</button>
+      <button class="sm" id="btnStepNext">放行本步(n/Enter)</button>
+      <label style="font-size:12px">起始步<input id="stepFrom" type="number" min="1" max="13" value="1" style="width:52px;margin:0 4px"></label>
+      <button class="sm" id="btnStepStart">从该步单步跑</button>
+      <button class="sm" id="btnResetTargets">恢复点位</button>
+      <span style="color:var(--dim);font-size:12px">暂停时照常用 / * 1-6 -/+ 点动；改完点「应用全部微调」，再按 n / Enter 放行</span>
+    </div>
+    <div id="tuneArms" style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px"></div>
+    <div id="tuneParams" style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px"></div>
+    <div class="row" style="margin-top:6px"><button class="sm" id="btnApplyTargets">应用全部微调</button></div>
+  </div>
+
+  <div class="pad" id="pad"></div>
+
+  <div class="card hint" style="margin-top:12px">
+    <b>设备 * / 循环：</b>a1 臂1 → a2 臂2 → g 夹爪 → h 灵巧手<br>
+    <b>轴序固定：</b>臂 = J1..J6（键 1-6）· 夹爪 = 行程（键 1）· 灵巧手 = f1 f2 f3 r（键 1-4）<br>
+    <b>步长 . 循环：</b>臂 / 灵巧手 0.1° → 1° → 5° → 10°　·　夹爪 1 → 5 → <b>10</b> → 20 mm（默认 10mm，位移可见）<br>
+    <b>单步流程（默认）：</b>填起始步 → 点「从该步单步跑」，或 9 → Enter；每步执行前暂停<br>
+    <b>暂停时：</b>照常点动微调 →「应用全部微调」→ <b>n / Enter 放行</b>；<b>0 急停</b><br>
+    <b>故障模式：</b><b>+ 清错重试</b>　<b>− 跳过本步</b>　<b>0 急停</b>（键位含义自动切换）<br>
+    <b>7 状态 / 8 回基准 / Enter 放行或查看点位</b>　·　<b>Esc / q / NumLock = 安全收工</b>（两臂回零 → 夹爪 50mm → 灵巧手回零 → 失能）
+  </div>
+
+  <div id="log"></div>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+
+/* ---------- 设备 / 轴 / 步长 ---------- */
+const DEVS = ["a1", "a2", "g", "h"];
+const LABEL = { a1: "臂1", a2: "臂2", g: "夹爪", h: "灵巧手" };
+const ARMOF = { a1: "arm1", a2: "arm2" };
+const AXES = {
+  a1: ["J1", "J2", "J3", "J4", "J5", "J6"],
+  a2: ["J1", "J2", "J3", "J4", "J5", "J6"],
+  g:  ["行程"],
+  h:  ["f1", "f2", "f3", "r"],
+};
+const STEPS_ARM  = [0.1, 1, 5, 10];       // 度
+const STEPS_GRIP = [1, 5, 10, 20];        // mm（默认 10mm，明显可见）
+const STEPS_HAND = [0.1, 1, 5, 10];       // 度
+const stepSet = dev => dev === "g" ? STEPS_GRIP : (dev === "h" ? STEPS_HAND : STEPS_ARM);
+const unitOf  = dev => dev === "g" ? "mm" : "°";
+const GRIP_HOME_MM = 50;
+
+const S = {
+  base: "", token: "", online: false, fails: 0, busy: false,
+  dev: "a1",
+  axis:    { a1: 0, a2: 0, g: 0, h: 0 },
+  stepIdx: { a1: 1, a2: 1, g: 2, h: 1 },   // 夹爪默认 10mm
+  angles: { a1: null, a2: null }, enable: { a1: [], a2: [] },
+  motion: { a1: 0, a2: 0 }, grip: null, limits: null,
+  hand: null,                 // {joints:[f1,f2,f3,r], err, cur}
+  flowMode: "idle",           // idle / confirm / running / fault / done
+  flowSnap: null, plan: null, seqEls: [], _lastMode: "idle",
+};
+
+/* ---------- API ---------- */
+async function api(path, body, method) {
+  const opt = { method: method || (body ? "POST" : "GET"), headers: {} };
+  if (S.token) opt.headers["X-Auth-Token"] = S.token;
+  if (body) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const r = await fetch(S.base + path, opt);
+  if (r.status === 401) throw new Error("token 无效");
+  const d = await r.json();
+  if (!d.ok) throw new Error(d.error || d.note || "请求失败");
+  if (d.note) log("· " + d.note, "dim");
+  return d;
+}
+
+/* ---------- 连接 / 轮询 ---------- */
+async function connect() {
+  S.base = $("base").value.trim().replace(/\/$/, "");
+  S.token = $("token").value;
+  if (!S.base) { log("✗ 请填写服务地址", "err"); return; }
+  localStorage.setItem("pc_base", S.base);
+  if (S.token) localStorage.setItem("pc_token", S.token);
+  try {
+    const h = await api("/api/health");
+    S.limits = await api("/api/limits");
+    setOnline(true);
+    log(`✔ 已连接 ${S.base}（${h.demo ? "demo 模拟" : "真机"} · ${h.arms.join("/")}）`, "ok");
+    try {
+      S.plan = await api("/api/flow/plan"); buildSeq(); buildTune();
+      $("btnStepMode").textContent = "单步模式：" + (S.plan.step_mode ? "开" : "关");
+      $("stepFrom").max = S.plan.titles.length;
+    }
+    catch (e) { log("· 流程计划读取失败：" + (e.message || e), "dim"); }
+    poll(); flowPoll();
+  } catch (e) {
+    setOnline(false);
+    log("✗ 连接失败：" + (e.message || e), "err");
+  }
+}
+function setOnline(on) {
+  S.online = on; S.fails = 0;
+  $("dot").className = "dot" + (on ? " on" : "");
+  $("connText").textContent = on ? "已连接" : "未连接";
+  if (!on) {
+    if (S._timer)     { clearInterval(S._timer);     S._timer = null; }
+    if (S._flowTimer) { clearInterval(S._flowTimer); S._flowTimer = null; }
+  }
+}
+async function poll() {
+  if (S._timer) clearInterval(S._timer);
+  S._timer = setInterval(async () => {
+    try {
+      const d = await api("/api/status");
+      S.fails = 0;
+      if (!S.online) setOnline(true);
+      const a1 = d.arms.arm1, a2 = d.arms.arm2;
+      S.angles.a1 = a1 ? a1.angles : null;
+      S.angles.a2 = a2 ? a2.angles : null;
+      S.enable.a1 = a1 ? (a1.enable || []) : [];
+      S.enable.a2 = a2 ? (a2.enable || []) : [];
+      S.motion.a1 = a1 ? (a1.motion_status || 0) : 0;
+      S.motion.a2 = a2 ? (a2.motion_status || 0) : 0;
+      S.grip = a1 && a1.gripper ? a1.gripper : null;
+      render();
+    } catch (e) {
+      if (++S.fails >= 3) { setOnline(false); log("✗ 连接丢失：" + (e.message || e), "err"); }
+    }
+  }, 350);
+}
+async function flowPoll() {
+  if (S._flowTimer) clearInterval(S._flowTimer);
+  S._flowTimer = setInterval(async () => {
+    try {
+      const d = await api("/api/flow/status");
+      S.flowSnap = d;
+      const m = d.mode;
+      // 本地「确认」态优先，除非后端已经真的开始跑 / 出错
+      if (S.flowMode === "confirm" && !["running", "fault", "paused"].includes(m)) return;
+      S.flowMode = m;
+      if (m !== S._lastMode) {
+        if (m === "running") log(`▶ 流程开始 [${d.idx}/${d.total}]`, "flow");
+        if (m === "paused")  log(`⏸ 第 ${d.idx} 步执行前暂停：可点动微调 / 改目标 / 按 n 继续`, "flow");
+        if (m === "done")    log(`✔ 流程完成，用时 ${d.elapsed}s`, "ok");
+        if (m === "fault")   log(`✗ 流程停在第 ${d.idx} 步：${d.fail_detail || ""}`, "err");
+        S._lastMode = m;
+      }
+      render(); renderSeq();
+    } catch (e) { /* 流程状态读取失败不打断主轮询 */ }
+  }, 600);
+}
+
+/* ---------- 设备 / 轴 / 步长 ---------- */
+function assertOnline() { if (!S.online) throw new Error("未连接服务"); }
+function enabledOf(dev) {
+  if (dev === "g") return (S.enable.a1 || []).every(Boolean);
+  return (S.enable[dev] || []).every(Boolean);
+}
+function switchDev(dir) {
+  const i = (DEVS.indexOf(S.dev) + dir + DEVS.length) % DEVS.length;
+  S.dev = DEVS[i];
+  log(`设备 ${S.dev} ${LABEL[S.dev]} · 轴 ${AXES[S.dev][S.axis[S.dev]]} · 步长 ${stepSet(S.dev)[S.stepIdx[S.dev]]}${unitOf(S.dev)}`);
+  if (S.dev === "h") handRefresh(true);
+  render();
+}
+function pickAxis(i) {
+  if (i >= AXES[S.dev].length) { log(`${LABEL[S.dev]} 只有 ${AXES[S.dev].length} 个轴`, "dim"); return; }
+  S.axis[S.dev] = i;
+  log(`轴 ${AXES[S.dev][i]}`);
+  render();
+}
+function cycleStep() {
+  const set = stepSet(S.dev);
+  S.stepIdx[S.dev] = (S.stepIdx[S.dev] + 1) % set.length;
+  log(`步长 ${set[S.stepIdx[S.dev]].toFixed(1)}${unitOf(S.dev)}`);
+  render();
+}
+
+/* ---------- 点动（含模式切换含义） ---------- */
+async function plusKey() {
+  if (S.flowMode === "fault")  return flowRetry();
+  if (S.flowMode === "confirm") return;
+  return jog(1);
+}
+async function minusKey() {
+  if (S.flowMode === "fault")  return flowSkip();
+  if (S.flowMode === "confirm") return;
+  return jog(-1);
+}
+async function zeroKey() {
+  if (S.flowMode === "confirm") {
+    S.flowMode = "idle"; S._lastMode = "idle";
+    log("已取消流程执行", "dim"); render(); return;
+  }
+  if (["running", "fault", "paused"].includes(S.flowMode)) return flowStop();
+  return estop();
+}
+async function enterKey() {
+  if (S.flowMode === "confirm")  return flowStart();
+  if (S.flowMode === "paused")   return flowNext();
+  if (S.flowMode === "running" || S.flowMode === "fault") return;
+  return showPoint();
+}
+async function nineKey() {
+  if (S.flowMode === "running") { log("流程正在运行（0 = 急停）", "dim"); return; }
+  if (S.flowMode === "paused") { log("单步暂停中：按 n 放行本步", "dim"); return; }
+  S.flowMode = "confirm"; S._lastMode = "confirm";
+  const n = S.plan ? S.plan.titles.length : 13;
+  log(`确认跑 ${n} 步固定流程？[Enter = 执行  0 = 取消]`, "flow");
+  render(); renderSeq();
+}
+
+async function jog(dir) {
+  assertOnline();
+  if (S.busy) return;
+  S.busy = true;
+  const dev = S.dev, ax = AXES[dev][S.axis[dev]], step = stepSet(dev)[S.stepIdx[dev]];
+  try {
+    if (dev === "g") {
+      if (!enabledOf("g")) throw new Error("臂1 未使能，先「两臂使能」");
+      const lo = S.limits ? S.limits.gripper.min : 0;
+      const hi = S.limits ? S.limits.gripper.max : 70;
+      const before = S.grip ? S.grip.val : GRIP_HOME_MM;
+      const want = Math.max(lo, Math.min(hi, before + dir * step));
+      await api("/api/gripper", { arm: "arm1", target_mm: want });
+      log(`行程 ${before.toFixed(1)} → ${want.toFixed(1)}mm  (Δ ${signed(want - before)}mm)`, "dim");
+      // 下发后读一次真实反馈，明确「究竟移动了多少」
+      setTimeout(async () => {
+        try {
+          const d = await api("/api/status");
+          const g = d.arms.arm1 && d.arms.arm1.gripper;
+          if (g) {
+            S.grip = g; render();
+            log(`  反馈 ${g.val.toFixed(1)}mm · 实际位移 ${signed(g.val - before)}mm`, "ok");
+          }
+        } catch (e) { /* 轮询会兜底 */ }
+      }, 700);
+    } else if (dev === "h") {
+      const fid = S.axis.h + 1;
+      const d = await api("/api/hand/jog", { fid, delta: dir * step });
+      S.hand = d;
+      const before = (d.joints || [])[fid - 1];
+      log(`${ax} ${dir > 0 ? "+" : "−"}${step.toFixed(1)}° → ${fmt(before)}° | 0x${hex(d.err)} | I:${d.cur}mA`, "flow");
+      render();
+    } else {
+      if (!enabledOf(dev)) throw new Error(`${LABEL[dev]} 未使能，先「两臂使能」`);
+      const joint = S.axis[dev] + 1;
+      if (step <= 5) {
+        await api("/api/jog", { arm: ARMOF[dev], joint, direction: dir, speed: 25, step });
+        const a = S.angles[dev];
+        log(`${ax} ${a ? a[S.axis[dev]].toFixed(1) + "°" : "已下发 " + (dir > 0 ? "+" : "−") + step + "°"}`);
+      } else {
+        const cur = await curAngle(dev, S.axis[dev]);
+        const want = cur + dir * step;
+        await api("/api/joint", { arm: ARMOF[dev], joint, target: want, speed: 25,
+                                  debug: true, max_step: 30 });
+        log(`${ax} ${cur.toFixed(1)} → ${want.toFixed(1)}°  (Δ ${signed(want - cur)}°)`);
+      }
+    }
+  } catch (e) { log("✗ " + (e.message || e), "err"); }
+  S.busy = false;
+  render();
+}
+function signed(v) { return (v >= 0 ? "+" : "") + v.toFixed(1); }
+function fmt(v) { return (v === undefined || v === null) ? "--" : Number(v).toFixed(1); }
+function hex(v) { return (Number(v) || 0).toString(16).padStart(2, "0").toUpperCase(); }
+async function curAngle(dev, idx) {
+  const d = await api("/api/status");
+  const a = d.arms[ARMOF[dev]] && d.arms[ARMOF[dev]].angles;
+  if (!a) throw new Error("读不到关节反馈");
+  return a[idx];
+}
+
+/* ---------- 灵巧手 ---------- */
+async function handRefresh(quiet) {
+  if (!S.online) return;
+  try {
+    const d = await api("/api/hand/status");
+    S.hand = d;
+    if (!quiet) log(`灵巧手 ${fmt(d.joints[0])}/${fmt(d.joints[1])}/${fmt(d.joints[2])}/${fmt(d.joints[3])}°`
+                    + ` | 0x${hex(d.err)} | I:${d.cur}mA`, "ok");
+    render();
+  } catch (e) {
+    if (!quiet) log("✗ 灵巧手：" + (e.message || e), "err");
+  }
+}
+async function handAction(name) {
+  assertOnline();
+  try {
+    const d = await api("/api/hand/" + name, {});
+    S.hand = d;
+    const txt = { clear: "清错", enable: "使能", disable: "失能", home: "回零", reset: "重载设备" }[name] || name;
+    log(`灵巧手 ${txt} ok · ${fmt(d.joints[0])}/${fmt(d.joints[1])}/${fmt(d.joints[2])}/${fmt(d.joints[3])}°`, "ok");
+    render();
+  } catch (e) { log(`✗ 灵巧手 ${name}：` + (e.message || e), "err"); }
+}
+
+/* ---------- 状态 / 回基准 / 点位 ---------- */
+async function showStatus() {
+  assertOnline();
+  try {
+    const d = await api("/api/status");
+    const dev = S.dev;
+    if (dev === "g") {
+      const g = d.arms.arm1 && d.arms.arm1.gripper;
+      log(g ? `${g.val.toFixed(1)}mm | code 0x${hex(g.code)}` : "夹爪无反馈");
+    } else if (dev === "h") {
+      return handRefresh(false);
+    } else {
+      const a = d.arms[ARMOF[dev]];
+      if (!a) throw new Error("无状态");
+      const en = (a.enable || []).map(x => x ? 1 : 0).join("");
+      log(`${(a.angles || []).map(x => x.toFixed(1)).join(" ")} | 0x${hex(a.motion_status)} | 使能 ${en}`);
+    }
+  } catch (e) { log("✗ " + (e.message || e), "err"); }
+}
+async function home() {
+  assertOnline();
+  const dev = S.dev;
+  try {
+    if (dev === "g") {
+      const before = S.grip ? S.grip.val : null;
+      await api("/api/gripper", { arm: "arm1", target_mm: GRIP_HOME_MM });
+      log(`夹爪 回基准 ${before === null ? "--" : before.toFixed(1)} → 50.0mm`, "ok");
+    } else if (dev === "h") {
+      await handAction("home");
+      return;
+    } else {
+      log(`${LABEL[dev]} 回基准中（六轴逐个 → 0，不动夹爪）…`, "dim");
+      for (let j = 1; j <= 6; j++) {
+        await api("/api/joint", { arm: ARMOF[dev], joint: j, target: 0, speed: 20,
+                                  debug: true, max_step: 30 });
+      }
+      log(`${LABEL[dev]} 回基准 ok`, "ok");
+    }
+  } catch (e) { log("✗ " + (e.message || e), "err"); }
+  render();
+}
+async function showPoint() {
+  assertOnline();
+  try {
+    const d = await api("/api/status");
+    const a1 = (d.arms.arm1 && d.arms.arm1.angles || []).map(x => x.toFixed(1)).join(" ");
+    const a2 = (d.arms.arm2 && d.arms.arm2.angles || []).map(x => x.toFixed(1)).join(" ");
+    const g  = d.arms.arm1 && d.arms.arm1.gripper;
+    log(`点位 arm1.work = ${a1} | arm2.work = ${a2} | grip = ${g ? g.val.toFixed(1) + "mm" : "--"}`, "flow");
+    log("  （只读查看；写回 flow.json 请在板端 TUI 用 Enter 存点）", "dim");
+  } catch (e) { log("✗ " + (e.message || e), "err"); }
+}
+
+/* ---------- 急停 / 收工 ---------- */
+async function estop() {
+  try {
+    await api("/api/estop", {});
+    log("!! 急停已触发：两臂立即失能掉力，注意下坠", "err");
+  } catch (e) { log("✗ 急停失败：" + (e.message || e), "err"); }
+}
+async function safeShutdown() {
+  assertOnline();
+  if (S.flowMode === "running" || S.flowMode === "fault") {
+    log("流程仍在运行/故障：请先按 0 急停，再收工", "err"); return;
+  }
+  log("安全收工：两臂回零 → 夹爪复位 → 灵巧手回零 → 失能 …", "dim");
+  try {
+    for (const arm of ["arm1", "arm2"]) await api("/api/zero", { arm });
+    await api("/api/gripper", { arm: "arm1", target_mm: GRIP_HOME_MM });
+    try { await api("/api/hand/home", {}); } catch (e) { /* 灵巧手不可用不阻断收工 */ }
+    for (const arm of ["arm1", "arm2"]) await api("/api/disable", { arm });
+    log("保持位、失能 ok · [g] 50mm 复位 ok · bye", "ok");
+  } catch (e) { log("✗ 收工中断：" + (e.message || e), "err"); }
+}
+
+/* ---------- 13 步流程 ---------- */
+async function flowStart() {
+  assertOnline();
+  try {
+    const d = await api("/api/flow/start", { confirm: 1 });
+    S.flowSnap = d; S.flowMode = "running"; S._lastMode = "running";
+    log("▶ 已下发 13 步流程（confirm=1），执行中…", "flow");
+    render(); renderSeq();
+  } catch (e) {
+    log("✗ 流程启动失败：" + (e.message || e), "err");
+    S.flowMode = "idle"; S._lastMode = "idle"; render();
+  }
+}
+async function flowRetry() {
+  try {
+    const d = await api("/api/flow/retry", {});
+    S.flowSnap = d; S.flowMode = "running"; S._lastMode = "running";
+    log(`清错 ok，重试第 ${d.idx} 步`, "flow");
+    render(); renderSeq();
+  } catch (e) { log("✗ 重试失败：" + (e.message || e), "err"); }
+}
+async function flowSkip() {
+  try {
+    const d = await api("/api/flow/skip", {});
+    S.flowSnap = d;
+    S.flowMode = d.mode === "done" ? "done" : "running";
+    log(`跳过本步，从第 ${d.idx + 1} 步继续`, "flow");
+    render(); renderSeq();
+  } catch (e) { log("✗ 跳过失败：" + (e.message || e), "err"); }
+}
+async function flowStop() {
+  try {
+    await api("/api/flow/stop", {});
+    S.flowMode = "idle"; S._lastMode = "idle";
+    log("!! 流程已急停：两臂立即失能掉力，注意下坠", "err");
+    render(); renderSeq();
+  } catch (e) { log("✗ 流程急停失败：" + (e.message || e), "err"); }
+}
+
+/* ---------- 流程微调 / 单步 ---------- */
+function buildTune() {
+  const box = $("tuneArms");
+  box.innerHTML = "";
+  ["arm1", "arm2"].forEach(arm => {
+    const d = document.createElement("div");
+    d.innerHTML = `<b>${arm === "arm1" ? "臂1" : "臂2"}</b> `
+      + [1, 2, 3, 4, 5, 6].map(i =>
+          `<label style="font-size:12px">J${i}<input data-arm="${arm}" data-j="${i-1}" `
+          + `type="number" step="0.1" style="width:58px;margin:0 4px 0 2px"></label>`).join("");
+    box.appendChild(d);
+  });
+  const w = (S.plan && (S.plan.targets && Object.keys(S.plan.targets).length
+                        ? S.plan.targets : S.plan.workspace)) || {};
+  box.querySelectorAll("input").forEach(el => {
+    const v = w[el.dataset.arm] && w[el.dataset.arm][+el.dataset.j];
+    if (v !== undefined) el.value = Number(v).toFixed(1);
+  });
+  const pb = $("tuneParams");
+  pb.innerHTML = "";
+  const groups = [
+    ["夹爪", [["open", "张开mm"], ["clamp", "夹紧mm"], ["hold", "保持s"]]],
+    ["灵巧手", [["f1", "f1°"], ["a", "指23°"], ["b", "指23二段°"], ["rot", "旋转°"],
+                ["hand_speed", "手速(0=最快)"], ["hand_max_step", "分步°"],
+                ["home.f1", "回零f1°"], ["home.f2", "回零f2°"],
+                ["home.f3", "回零f3°"], ["home.r", "回零r°"]]],
+  ];
+  groups.forEach(([label, fields]) => {
+    const d = document.createElement("div");
+    d.innerHTML = `<b>${label}</b> ` + fields.map(([key, cap]) =>
+      `<label style="font-size:12px">${cap}<input data-param="${key}" type="number" `
+      + `step="0.1" style="width:62px;margin:0 4px 0 2px"></label>`).join("");
+    pb.appendChild(d);
+  });
+  const p = (S.plan && S.plan.params) || {};
+  pb.querySelectorAll("input").forEach(el => {
+    const [k, sub] = el.dataset.param.split(".");
+    const v = sub ? (p[k] || {})[sub] : p[k];
+    if (v !== undefined) el.value = Number(v).toFixed(1);
+  });
+}
+async function applyTargets() {
+  assertOnline();
+  for (const arm of ["arm1", "arm2"]) {
+    const els = [...$("tuneArms").querySelectorAll(`input[data-arm="${arm}"]`)];
+    if (!els.length) continue;
+    const angles = els.map(el => Number(el.value));
+    if (angles.some(v => !isFinite(v))) { log(`✗ ${arm} 角度无效`, "err"); return; }
+    await api("/api/flow/target", { arm, angles });
+  }
+  const params = { home: {} };
+  for (const el of $("tuneParams").querySelectorAll("input")) {
+    const v = Number(el.value);
+    if (!isFinite(v)) { log("✗ 参数 " + el.dataset.param + " 无效", "err"); return; }
+    const [k, sub] = el.dataset.param.split(".");
+    if (sub) params.home[sub] = v; else params[k] = v;
+  }
+  await api("/api/flow/param", { params });
+  S.plan = await api("/api/flow/plan");
+  log("✔ 目标角度 / 夹爪 / 灵巧手参数已应用", "ok");
+}
+async function flowModeSet(on) {
+  assertOnline();
+  S.flowSnap = await api("/api/flow/mode", { on });
+  $("btnStepMode").textContent = "单步模式：" + (on ? "开" : "关");
+  log(on ? "单步模式开：每步执行前暂停" : "单步模式关：连续跑", "flow");
+}
+async function flowNext() {
+  assertOnline();
+  if (S.flowMode !== "paused") { log("当前不在单步暂停状态", "dim"); return; }
+  S.flowSnap = await api("/api/flow/next", {});
+  log(`▶ 放行第 ${S.flowSnap.idx} 步`, "flow");
+}
+async function flowStepStart() {
+  assertOnline();
+  const total = (S.plan && S.plan.titles.length) || 13;
+  let from = Math.round(Number($("stepFrom").value) || 1);
+  from = Math.max(1, Math.min(total, from));
+  $("stepFrom").value = from;
+  try {
+    S.flowSnap = await api("/api/flow/start", { confirm: 1, step_mode: true, idx: from });
+    S.flowMode = "running"; S._lastMode = "running";
+    log(`▶ 已从第 ${from} 步单步启动（每步前暂停）`, "flow");
+    render(); renderSeq();
+  } catch (e) { log("✗ 单步启动失败：" + (e.message || e), "err"); }
+}
+async function flowResetTargets() {
+  assertOnline();
+  await api("/api/flow/reset_target", {});
+  await api("/api/flow/reset_param", {});
+  S.plan = await api("/api/flow/plan");
+  buildTune();
+  log("已恢复原始点位与夹爪/灵巧手默认参数", "ok");
+}
+
+/* ---------- 键盘 ---------- */
+const KEYS = [
+  { id: "quit", cap: "NumLock", sub: "安全退出", k: ["Escape", "q", "~"], cls: "", act: safeShutdown },
+  { id: "prev", cap: "/", sub: "切设备◀", k: ["/"], cls: "", act: () => switchDev(-1) },
+  { id: "next", cap: "*", sub: "切设备▶", k: ["*"], cls: "", act: () => switchDev(1) },
+  { id: "minus", cap: "−", sub: "点动 −", k: ["-"], cls: "jog", act: minusKey },
+  { id: "s7", cap: "7", sub: "状态一行", k: ["7"], cls: "flow", act: showStatus },
+  { id: "s8", cap: "8", sub: "回基准位", k: ["8"], cls: "flow", act: () => home() },
+  { id: "s9", cap: "9", sub: "跑流程", k: ["9"], cls: "flow", act: nineKey },
+  { id: "plus", cap: "+", sub: "点动 +", k: ["+", "="], cls: "jog", act: plusKey },
+  { id: "a4", cap: "4", sub: "J4", k: ["4"], cls: "axis", act: () => pickAxis(3) },
+  { id: "a5", cap: "5", sub: "J5", k: ["5"], cls: "axis", act: () => pickAxis(4) },
+  { id: "a6", cap: "6", sub: "J6", k: ["6"], cls: "axis", act: () => pickAxis(5) },
+  { id: "enter", cap: "Enter", sub: "查看点位", k: ["Enter"], cls: "save", act: enterKey },
+  { id: "a1", cap: "1", sub: "J1", k: ["1"], cls: "axis", act: () => pickAxis(0) },
+  { id: "a2", cap: "2", sub: "J2", k: ["2"], cls: "axis", act: () => pickAxis(1) },
+  { id: "a3", cap: "3", sub: "J3", k: ["3"], cls: "axis", act: () => pickAxis(2) },
+  { id: "zero", cap: "0", sub: "软急停", k: ["0"], cls: "estop", act: zeroKey },
+  { id: "dot", cap: ".", sub: "步长循环", k: ["."], cls: "", act: cycleStep },
+];
+function buildPad() {
+  const pad = $("pad");
+  KEYS.forEach((kd, i) => {
+    const el = document.createElement("div");
+    el.className = "key " + kd.cls;
+    el.dataset.i = i;
+    el.innerHTML = `<div class="cap">${kd.cap}</div><div class="sub">${kd.sub}</div>`;
+    el.addEventListener("pointerdown", ev => { ev.preventDefault(); press(i); });
+    pad.appendChild(el);
+    kd.el = el;
+  });
+  const hint = document.createElement("div");
+  hint.className = "key";
+  hint.style.cssText = "grid-column: span 3; min-height: 0; background: transparent; border-color: var(--line); cursor: default;";
+  hint.innerHTML = `<div class="sub" style="margin:0; color: var(--dim); text-align:left; line-height:1.6">
+    底部常驻键位提示，无需记忆 · 页面可 file:// 直接打开 · 仅限局域网使用</div>`;
+  pad.appendChild(hint);
+}
+function press(i) {
+  const kd = KEYS[i];
+  if (kd.el.classList.contains("off")) { log(`${kd.cap}：${LABEL[S.dev]} 无此轴`, "dim"); return; }
+  kd.el.classList.add("active");
+  setTimeout(() => kd.el.classList.remove("active"), 120);
+  try { Promise.resolve(kd.act()).catch(e => log("✗ " + (e.message || e), "err")); }
+  catch (e) { log("✗ " + (e.message || e), "err"); }
+}
+
+/* ---------- 13 步序列面板 ---------- */
+function buildSeq() {
+  if (!S.plan || !S.plan.titles) return;
+  const box = $("seq");
+  box.innerHTML = "";
+  S.seqEls = S.plan.titles.map((t, i) => {
+    const el = document.createElement("div");
+    el.className = "s";
+    el.innerHTML = `<span class="no">${String(i + 1).padStart(2, "0")}</span>`
+                 + `<span class="ttl"></span><span class="rs">—</span>`;
+    el.querySelector(".ttl").textContent = t;
+    box.appendChild(el);
+    return el;
+  });
+  renderSeq();
+}
+function renderSeq() {
+  if (!S.seqEls.length) return;
+  const d = S.flowSnap;
+  const lines = d ? d.lines : [];
+  const map = {}; lines.forEach(l => { map[l.i] = l; });
+  const cur = d && d.mode === "paused" ? d.idx + 1
+            : (d && ["running", "fault"].includes(d.mode)) ? d.idx : 0;
+  const total = (S.plan && S.plan.titles.length) || d && d.total || 13;
+  S.seqEls.forEach((el, i) => {
+    const n = i + 1, rec = map[n];
+    let cls = "s", rs = "—";
+    if (rec) {
+      if (rec.result === "ok")   { cls += " ok";  rs = `ok ${rec.cost}s`; }
+      else                       { cls += " bad"; rs = "✗ " + (rec.result || "FAIL"); }
+      if (rec.detail) el.title = rec.detail;
+    }
+    if (n === cur && d && d.mode === "running") { cls += " cur"; if (!rec) rs = "运行中…"; }
+    if (n === cur && d && d.mode === "paused")  { cls += " cur"; if (!rec) rs = "待放行 ◀"; }
+    if (n === cur && d && d.mode === "fault")   { cls += " cur"; }
+    el.className = cls;
+    el.querySelector(".rs").textContent = rs;
+  });
+  const modeTxt = { idle: "待机", confirm: "待确认", running: "运行中", paused: "单步暂停", fault: "故障", done: "完成" }[S.flowMode] || S.flowMode;
+  const idx = d ? (d.mode === "paused" ? d.idx + 1 : d.idx) : 0;
+  const nextTitle = d && d.mode === "paused" && S.plan && S.plan.titles[d.idx]
+                    ? S.plan.titles[d.idx] : "";
+  $("seqHead").innerHTML = `${total} 步序列 · <b>${modeTxt}</b> [${idx}/${total}]`
+    + (d && d.elapsed ? ` · ${d.elapsed}s` : "")
+    + (nextTitle ? ` · 下一步：<b>${nextTitle}</b>` : "")
+    + ` · <span style="color:var(--dim)">暂停后 n / Enter 放行</span>`;
+}
+
+/* ---------- 渲染 ---------- */
+function modeSubs() {
+  const m = S.flowMode;
+  return {
+    plus:  m === "fault" ? "清错重试" : "点动 +",
+    minus: m === "fault" ? "跳过本步" : "点动 −",
+    zero:  m === "confirm" ? "取消" : (["running", "fault", "paused"].includes(m) ? "急停" : "软急停"),
+    enter: m === "confirm" ? "确认执行" : (m === "paused" ? "放行本步" : "查看点位"),
+    s9:    m === "running" ? "运行中" : (m === "paused" ? "单步中" : "跑流程"),
+  };
+}
+function render() {
+  const dev = S.dev, ax = AXES[dev][S.axis[dev]];
+  const step = stepSet(dev)[S.stepIdx[dev]], u = unitOf(dev);
+  $("hudDev").textContent = `${dev} ${LABEL[dev]}`;
+  $("hudAxis").textContent = ax;
+  $("hudStep").textContent = step.toFixed(1) + u;
+  let st = "--";
+  if (dev === "g") {
+    st = S.grip ? `${S.grip.val.toFixed(1)}mm | code 0x${hex(S.grip.code)}` : "夹爪无反馈";
+  } else if (dev === "h") {
+    st = S.hand ? `${S.hand.joints.map(fmt).join("/")}° | 0x${hex(S.hand.err)} | I:${S.hand.cur}mA`
+                : "灵巧手未读取（按 7 或「状态复查」）";
+  } else if (S.angles[dev]) {
+    const en = (S.enable[dev] || []).map(x => x ? 1 : 0).join("");
+    st = `${S.angles[dev].map(x => x.toFixed(1)).join(" ")} | 0x${hex(S.motion[dev])} | 使能 ${en}`;
+  } else if (S.online) { st = "等待状态…"; }
+  $("hudState").textContent = st;
+  const d = S.flowSnap;
+  const modeTxt = { idle: "待机", confirm: "待确认 · Enter 执行 / 0 取消", running: "运行中 · 0 急停",
+                    paused: "单步暂停 · 微调后按 n/Enter 放行 / 0 急停",
+                    fault: "故障 · + 重试 / − 跳过 / 0 急停", done: "已完成" }[S.flowMode] || S.flowMode;
+  $("hudFlow").textContent = `流程：${modeTxt}`
+    + (d && d.idx ? ` · [${d.mode === "paused" ? d.idx + 1 : d.idx}/${d.total}]` : "")
+    + (d && d.elapsed && S.flowMode !== "idle" ? ` · ${d.elapsed}s` : "");
+
+  // banner
+  const bn = $("banner");
+  bn.className = "banner";
+  if (S.flowMode === "confirm") {
+    bn.classList.add("show", "confirm");
+    bn.innerHTML = `<b>确认跑 13 步固定流程？</b>　[Enter = 执行]　[0 = 取消]　（两臂将连续运动，请确认周围空旷）`;
+  } else if (S.flowMode === "paused") {
+    bn.classList.add("show", "confirm");
+    const nxt = d ? d.idx + 1 : "?";
+    const title = d && S.plan && S.plan.titles[d.idx] ? S.plan.titles[d.idx] : "";
+    bn.innerHTML = `<b>单步暂停 · 下一步 ${nxt}/${d ? d.total : "?"}：${title}</b><br>`
+      + `可点动微调（/ * 切设备、1-6 选轴、-/+ 点动），改完点「应用全部微调」　`
+      + `<b>[n / Enter] 放行本步</b>　<b>[0] 急停</b>`;
+  } else if (S.flowMode === "fault") {
+    bn.classList.add("show", "fault");
+    const why = d && d.fail_detail ? `　原因：${d.fail_detail}` : "";
+    bn.innerHTML = `<b>故障模式 · 第 ${d ? d.idx : "?"} 步</b>${why}<br>`
+                 + `<b>[+] 清错重试</b>　<b>[−] 跳过本步</b>　<b>[0] 急停</b>`;
+  } else if (S.flowMode === "done") {
+    bn.classList.add("show", "done");
+    bn.innerHTML = `<b>流程完成</b>　用时 ${d ? d.elapsed : 0}s　·　按 9 可再跑一次`;
+  }
+
+  // 键帽：轴名随设备、sub 随流程模式
+  const subs = modeSubs();
+  KEYS.forEach(kd => {
+    const m = kd.cap.match(/^[1-6]$/);
+    if (m) {
+      const i = +kd.cap - 1;
+      kd.el.querySelector(".sub").textContent = (i < AXES[dev].length) ? AXES[dev][i] : "—";
+      kd.el.classList.toggle("off", i >= AXES[dev].length);
+      kd.el.classList.toggle("sel", S.axis[dev] === i && i < AXES[dev].length);
+    }
+    if (subs[kd.id]) kd.el.querySelector(".sub").textContent = subs[kd.id];
+  });
+  // 按钮状态随流程模式更新，避免误点
+  const stepOn = !!(S.flowSnap && S.flowSnap.step_mode);
+  $("btnStepMode").textContent = "单步模式：" + (stepOn ? "开" : "关");
+  $("btnStepNext").disabled = S.flowMode !== "paused";
+  $("btnStepStart").disabled = ["running", "paused"].includes(S.flowMode);
+}
+
+/* ---------- 日志 ---------- */
+function log(msg, cls) {
+  const el = $("log");
+  const line = document.createElement("div");
+  if (cls) line.className = cls;
+  line.textContent = (cls === undefined ? "屏幕: " : "") + msg;
+  el.appendChild(line);
+  while (el.children.length > 200) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+
+/* ---------- 键盘事件 ---------- */
+document.addEventListener("keydown", ev => {
+  const t = document.activeElement && document.activeElement.tagName;
+  if (t === "INPUT" || t === "TEXTAREA") return;
+  if (ev.repeat) { ev.preventDefault(); return; }
+  let key = ev.key;
+  if (key.length === 1) key = key === "Q" ? "q" : key;
+  if (key === "n" || key === "N") { ev.preventDefault(); flowNext(); return; }
+  const kd = KEYS.find(k => k.k.includes(key));
+  if (!kd) return;
+  ev.preventDefault();
+  press(KEYS.indexOf(kd));
+});
+
+/* ---------- 启动 ---------- */
+const qs = new URLSearchParams(location.search);
+$("base").value = qs.get("base") || localStorage.getItem("pc_base") || "http://10.10.2.14:8080";
+$("token").value = qs.get("token") || localStorage.getItem("pc_token") || "";
+$("btnConn").addEventListener("click", connect);
+$("btnEnable").addEventListener("click", async () => {
+  try { await api("/api/enable", { arm: "all" }); log("两臂 使能 ok", "ok"); }
+  catch (e) { log("✗ " + (e.message || e), "err"); }
+});
+$("btnDisable").addEventListener("click", async () => {
+  try { await api("/api/disable", { arm: "all" }); log("两臂 失能 ok", "ok"); }
+  catch (e) { log("✗ " + (e.message || e), "err"); }
+});
+$("btnHandStatus").addEventListener("click", () => handRefresh(false));
+$("btnHandClear").addEventListener("click", () => handAction("clear"));
+$("btnHandEnable").addEventListener("click", () => handAction("enable"));
+$("btnHandDisable").addEventListener("click", () => handAction("disable"));
+$("btnHandReset").addEventListener("click", () => handAction("reset"));
+$("btnStepMode").addEventListener("click", async () => {
+  try { await flowModeSet(!(S.flowSnap && S.flowSnap.step_mode)); }
+  catch (e) { log("✗ " + (e.message || e), "err"); }
+});
+$("btnStepNext").addEventListener("click", () => flowNext().catch(e => log("✗ " + e.message, "err")));
+$("btnStepStart").addEventListener("click", flowStepStart);
+$("btnApplyTargets").addEventListener("click", () => applyTargets().catch(e => log("✗ " + e.message, "err")));
+$("btnResetTargets").addEventListener("click", () => flowResetTargets().catch(e => log("✗ " + e.message, "err")));
+buildPad();
+render();
+log("极简数字键盘控制台 · 完整版（两臂 / 夹爪 / 灵巧手 / 13 步流程）· 连接后先「两臂使能」", "dim");
+log("夹爪默认步长 10mm（按 . 可切 1/5/10/20）· 按 9 查看序列，Enter 才执行", "dim");
+if (qs.get("auto") === "1") connect();          // ?auto=1 打开即连
+</script>
+</body>
+</html>

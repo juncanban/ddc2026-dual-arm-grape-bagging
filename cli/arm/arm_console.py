@@ -144,8 +144,8 @@ def load_workspace(path=WORKSPACE_FILE):
                     data[arm] = [float(x) for x in v]
                 except (TypeError, ValueError):
                     print(f"[WARN] {path} 中 {arm} 角度不是数字，忽略")
-    data.setdefault("arm1", [-90.0, 0.0, -26.0, 33.0, 2.5, -0.5])
-    data.setdefault("arm2", [-7.0, 0.0, -45.0, 59.0, 9.0, -102.0])
+    data.setdefault("arm1", [-90.0, 0.0, -25.0, 30.0, 2.5, -0.5])
+    data.setdefault("arm2", [0.0, 0.0, -45.0, 60.0, 10.0, -90.0])
     return data
 
 
