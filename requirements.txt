@@ -1,5 +1,25 @@
-# 运行期第三方依赖（Python 3.11）
-python-can>=4.3,<5          # EL05 电机走 PCAN-USB（PEAK 驱动），CAN 位驱动
-# 说明：PCANBasic.dll 由 PEAK-System 驱动提供；
-# 夹爪（Z-ERG-20C，RS485/Modbus-RTU）与 EL05 CAN 封装库来自两个独立厂商工程，
-# 通过 config.json 的 paths 注入 sys.path，本仓库不收录其源码。
+# ============================================================
+# DDC2026 双臂葡萄套袋机器人 · 依赖清单
+# 当前真机链路：RDK X5 + 两台 PiPER-X + DexHand021 S
+# 注意：本仓库不收录厂商 SDK 源码；sdk/ 大体积目录单独部署到板端。
+# ============================================================
+
+# 板端运动层（在 /root/piper_test/rdk_x5/.venv 中）
+python-can==4.6.1
+typing_extensions
+
+# 开发机远程工具（rdk_ssh.py / rdk_put.py / rdk_sftp.py）
+paramiko
+
+# ------------------------------------------------------------
+# 以下依赖由板端部署提供，不放进 pip requirements：
+#   - piper_sdk 源码（sdk/piper_sdk，或板端 piper_sdk 兼容软链）
+#   - dexhand_sdk_python / dexhand_sdk_cpp 的 aarch64 动态库
+#   - libusb-1.0、libusbcanfd.so、libserial.so
+#   - can-utils / iproute2 / ethtool / usbutils / v4l-utils
+#
+# 赛前框架版曾依赖 PEAK PCANBasic.dll 与 RS485 夹爪厂商库；
+# 当前双臂真机方案不使用该链路，相关记录保留在 docs/过程留痕/。
+#
+# Web 层 web/server.py 仅用 Python 标准库，无 Flask / FastAPI 依赖。
+# ============================================================

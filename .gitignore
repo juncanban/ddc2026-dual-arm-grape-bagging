@@ -8,10 +8,14 @@ venv/
 
 # ---- 运行产物（不入库）----
 logs/
+log/
 runs/
+tmp/
 *.log
 press_curve_*.png
 !docs/过程留痕/images/press_curve_*.png
+*.patch
+*.diff
 
 # ---- 模型权重与数据集 ----
 weights/
@@ -26,6 +30,17 @@ datasets/
 # ---- 厂商手册等有版权的参考资料（本地保留，不公开入库）----
 docs/过程留痕/reference/
 
+# ---- 第三方官方 SDK / 厂商软件 / 大体积安装包 ----
+/sdk/dexrobot/
+/sdk/dexhand_gui/
+/sdk/arm_robot_ua/
+/sdk/_packages/
+/sdk/hand/
+/vendor/
+/dexrobot
+/dexrobot.link_old
+DexHand021 S三指灵巧手产品介绍.pdf
+
 # ---- 本机私有配置 ----
 config.local.json
 zero.local.json
@@ -37,8 +52,9 @@ zero.local.json
 *.pem
 *credentials*
 
-# ---- 编辑器 / 系统 ----
+# ---- 编辑器 / 系统 / 工作区数据 ----
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
+.workbuddy/

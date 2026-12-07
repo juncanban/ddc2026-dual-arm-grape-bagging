@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>水果套袋 · 单手调试控制台</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0e1117; --panel: #161b24; --panel2: #1c2330; --line: #2a3342;
+    --fg: #e6edf3; --dim: #8b98a9; --accent: #38bdf8; --ok: #34d399;
+    --warn: #fbbf24; --danger: #f87171; --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--fg);
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 14px; min-height: 100vh;
+  }
+  header {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; z-index: 10;
+  }
+  header h1 { font-size: 17px; font-weight: 600; }
+  header .sub { color: var(--dim); font-size: 12px; }
+  .badge { padding: 3px 10px; border-radius: 20px; font-size: 12px; font-weight: 600; }
+  .badge.on { background: rgba(52,211,153,.15); color: var(--ok); }
+  .badge.off { background: rgba(248,113,113,.15); color: var(--danger); }
+  .badge.sim { background: rgba(251,191,36,.15); color: var(--warn); }
+  .spacer { flex: 1; }
+  button {
+    background: var(--panel2); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 14px; cursor: pointer; font-size: 13px;
+    transition: all .15s;
+  }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary { background: rgba(56,189,248,.15); border-color: var(--accent); color: var(--accent); }
+  button.go { background: rgba(52,211,153,.15); border-color: var(--ok); color: var(--ok); font-weight: 700; }
+  button.danger { background: rgba(248,113,113,.18); border-color: var(--danger); color: var(--danger); font-weight: 700; }
+  button.mini { padding: 4px 10px; font-size: 12px; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .layout { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; padding: 16px 20px; }
+  @media (max-width: 1200px) { .layout { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .panel h2 { font-size: 14px; font-weight: 600; margin-bottom: 12px; color: var(--accent); }
+  .panel .hint { color: var(--dim); font-size: 12px; margin: 6px 0 12px; line-height: 1.6; }
+  .warnbox { background: rgba(251,191,36,.1); border: 1px solid rgba(251,191,36,.4); border-radius: 8px;
+    padding: 8px 12px; font-size: 12px; color: var(--warn); margin-bottom: 12px; line-height: 1.6; }
+  .chart-wrap { position: relative; height: 230px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 6px; text-align: center; border-bottom: 1px solid var(--line); }
+  th { color: var(--dim); font-weight: 500; font-size: 12px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .err-ok { color: var(--ok); } .err-bad { color: var(--danger); font-weight: 600; }
+
+  /* 相机 */
+  .cam-box { position: relative; background: #000; border-radius: 10px; overflow: hidden; min-height: 270px; }
+  .cam-box img { width: 100%; display: block; }
+  .cam-overlay {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--dim); font-size: 14px; letter-spacing: 2px;
+  }
+  .cam-bar { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+  .cam-bar .st { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+  /* 套袋阶段表 */
+  .phase-head, .phase-row {
+    display: grid; gap: 8px; align-items: center;
+    grid-template-columns: 26px 118px repeat(4, 62px) 56px 128px;
+  }
+  .phase-head { color: var(--dim); font-size: 12px; padding: 4px 0; }
+  .phase-row {
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px; margin-bottom: 8px;
+  }
+  .phase-row.disabled { opacity: .45; }
+  .phase-row .nm { font-weight: 600; font-size: 13px; }
+  .phase-row .ds { color: var(--dim); font-size: 11px; margin-top: 2px; }
+  .phase-row input[type=number] {
+    width: 100%; background: var(--bg); border: 1px solid var(--line); color: var(--fg);
+    border-radius: 6px; padding: 5px 4px; font-size: 12px; text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .phase-row input[type=checkbox] { accent-color: var(--accent); }
+  .phase-ops { display: flex; gap: 6px; }
+  .row-btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .progress { margin-top: 10px; font-size: 12px; color: var(--warn); min-height: 18px; }
+
+  /* 滑条 */
+  .slider-row { display: grid; grid-template-columns: 80px 1fr 54px; gap: 10px; align-items: center; margin: 10px 0; }
+  .slider-row label { color: var(--dim); font-size: 13px; }
+  .slider-row output { text-align: right; font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 600; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+
+  /* 序列 */
+  .seq-list { margin: 10px 0; max-height: 220px; overflow-y: auto; }
+  .seq-item {
+    display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px;
+  }
+  .seq-item .idx { color: var(--dim); width: 22px; text-align: center; }
+  .seq-item .detail { flex: 1; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .seq-item button { padding: 3px 8px; font-size: 12px; }
+  .saved-item {
+    display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px;
+  }
+  .saved-item .nm { flex: 1; font-weight: 600; }
+  .saved-item .st { color: var(--dim); font-size: 12px; }
+  .field { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+  .field input[type=text], .field input[type=number] {
+    background: var(--panel2); border: 1px solid var(--line); color: var(--fg);
+    border-radius: 8px; padding: 8px 10px; font-size: 13px;
+  }
+  .field input[type=text] { flex: 1; }
+  .toast {
+    position: fixed; bottom: 20px; right: 20px; background: var(--panel2);
+    border: 1px solid var(--accent); border-radius: 10px; padding: 12px 16px;
+    max-width: 380px; font-size: 13px; opacity: 0; transform: translateY(10px);
+    transition: all .25s; pointer-events: none; z-index: 100;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+<header>
+  <h1>水果套袋 · 单手调试控制台</h1>
+  <span class="sub">DexHand021S 三指手 + 掌心相机 · P1张口 → P2夹口 → P3聚口 → P4捻转 → P5松开</span>
+  <div class="spacer"></div>
+  <span id="conn-badge" class="badge off">手 未连接</span>
+  <span id="sim-badge" class="badge sim" style="display:none">模拟</span>
+  <span id="cam-badge" class="badge off">相机 —</span>
+  <span id="dev-info" class="sub"></span>
+  <button id="btn-home" class="primary">回零位</button>
+  <button id="btn-clear">清错</button>
+  <button id="btn-estop" class="danger">急停</button>
+</header>
+
+<div class="layout">
+  <!-- 左列：相机 + 状态 -->
+  <div>
+    <div class="panel">
+      <h2>掌心相机实时画面</h2>
+      <div class="hint">掌心相机独立 UVC 链路（USB 摄像头），观察袋口与手指的相对位置。多摄像头时用右下「相机」下拉切换索引，掌心相机=画面随手挪动而变的那一路。「截图联动保存」会把相机帧与当时的四关节角度一起存到 captures/，方便离线对照片调角度。</div>
+      <div class="cam-box">
+        <img id="cam-img" alt="掌心相机" style="display:none">
+        <div id="cam-overlay" class="cam-overlay">等待相机…</div>
+      </div>
+      <div class="cam-bar">
+        <span class="st" id="cam-info">—</span>
+        <div class="spacer"></div>
+        <span class="sub">相机:</span>
+        <select id="cam-index" style="background:var(--panel2);border:1px solid var(--line);color:var(--fg);border-radius:6px;padding:4px 6px;">
+          <option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option>
+        </select>
+        <button id="btn-snap" class="mini primary">📷 截图联动保存</button>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:16px">
+      <h2>各自由度实时状态</h2>
+      <table>
+        <thead><tr>
+          <th>关节</th><th>角度 °</th><th>电流 mA</th><th>速度 °/s</th><th>温度 ℃</th><th>故障码</th>
+        </tr></thead>
+        <tbody id="joint-rows"></tbody>
+      </table>
+    </div>
+
+    <div class="panel" style="margin-top:16px">
+      <h2>电机电流实时曲线</h2>
+      <div class="hint">单位 mA。⚠ 手指电流读数不可靠（常恒 0，即使运动中），仅作参考，勿用于力闭环。</div>
+      <div class="chart-wrap"><canvas id="curChart"></canvas></div>
+    </div>
+  </div>
+
+  <!-- 右列：套袋阶段 + 手动 + 序列 -->
+  <div>
+    <div class="panel">
+      <h2>套袋动作阶段（可编辑 · 单步 / 连跑）</h2>
+      <div class="warnbox">⚠ 首次上真机：先把各阶段目标角度调小逐段验证，确认不顶死、袋不破后再加大。堵转后先点「清错」并等 3 秒。角度改变只在点「执行/连跑」时下发并自动保存。</div>
+      <div class="phase-head">
+        <span></span><span>阶段</span><span>手指1°</span><span>手指2°</span><span>手指3°</span><span>旋转°</span><span>保持s</span><span>操作</span>
+      </div>
+      <div id="phase-rows"></div>
+      <div class="row-btns">
+        <button id="btn-ph-save" class="primary">保存阶段参数</button>
+        <button id="btn-ph-reset">恢复默认</button>
+        <div class="spacer"></div>
+        <button id="btn-ph-auto" class="go">▶ 自动连跑勾选阶段</button>
+        <button id="btn-ph-stop">停止</button>
+      </div>
+      <div class="progress" id="phase-progress"></div>
+    </div>
+
+    <div class="panel" style="margin-top:16px">
+      <h2>手动控制（关节位置模式 0x44）</h2>
+      <div class="hint">自由调试用：拖动滑条设定目标角度，点「立即执行」；「载入到滑条」可把某阶段参数取下来微调（改完用「写回所选阶段」存回该行）。</div>
+      <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;cursor:pointer;">
+        <input type="checkbox" id="live-mode" style="accent-color:var(--danger);width:16px;height:16px;">
+        <span style="font-weight:700;color:var(--danger)">实时生效模式</span>
+        <span class="hint" style="margin:0">勾选后拖动滑杆立即下发（约 120ms 节流，跳过到位等待）；阶段/序列执行中自动暂停下发。</span>
+      </label>
+      <div id="sliders"></div>
+      <div class="row-btns">
+        <button id="btn-exec" class="primary">立即执行</button>
+        <button id="btn-add">加入序列</button>
+        <div class="spacer"></div>
+        <button id="btn-writeback" class="mini">写回所选阶段</button>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:16px">
+      <h2>动作序列设计器</h2>
+      <div class="hint">通用四关节序列（与套袋阶段独立）：设角度 → 加入序列 → 命名保存 → 重放。</div>
+      <div class="seq-list" id="seq-list"><div class="hint">暂无动作，先在上方设角度后点「加入序列」。</div></div>
+      <div class="row-btns">
+        <button id="btn-up" class="mini">上移</button>
+        <button id="btn-down" class="mini">下移</button>
+        <button id="btn-del" class="mini">删除选中</button>
+      </div>
+      <div class="field">
+        <input type="text" id="seq-name" placeholder="序列名称，如 套袋-慢速验证">
+        <button id="btn-save" class="primary">保存序列</button>
+      </div>
+      <div class="field">
+        <input type="number" id="play-interval" value="1.0" min="0.2" step="0.1" style="width:90px">
+        <span class="sub">步间隔(s)</span>
+        <button id="btn-play" class="primary">重放</button>
+        <button id="btn-play-stop">停止</button>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="rec-csv" style="accent-color:var(--accent);width:15px;height:15px;">
+          <span class="sub" style="color:var(--accent);font-weight:600">记录电流CSV</span>
+        </label>
+      </div>
+      <div class="progress" id="play-progress"></div>
+      <h2 style="margin-top:16px">已保存序列</h2>
+      <div class="seq-list" id="saved-list"><div class="hint">暂无已保存序列。</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const FINGERS = [1, 2, 3, 4];
+const FCOLORS = {1:'#f87171', 2:'#34d399', 3:'#38bdf8', 4:'#fbbf24'};
+const JNAME = {1:'手指1', 2:'手指2', 3:'手指3', 4:'旋转关节'};
+const JRANGE = {1:[2,75], 2:[0,75], 3:[0,75], 4:[0,108]};
+
+let jointRanges = JRANGE;
+let selectedSeqIdx = -1;
+let phases = [];
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+// ================= 相机 =================
+function pollCam() {
+  fetch('/cam/status').then(r => r.json()).then(d => {
+    const badge = document.getElementById('cam-badge');
+    const img = document.getElementById('cam-img');
+    const ov = document.getElementById('cam-overlay');
+    const info = document.getElementById('cam-info');
+    if (!d.enabled) {
+      badge.textContent = '相机 未启用'; badge.className = 'badge off';
+      ov.textContent = '相机未启用（--no-cam 或 OpenCV 缺失）'; img.style.display = 'none';
+      info.textContent = '—'; return;
+    }
+    if (d.open) {
+      badge.textContent = '相机 OK'; badge.className = 'badge on';
+      if (img.dataset.idx !== String(d.index)) {
+        img.dataset.idx = String(d.index);
+        img.src = '/cam/stream?' + Date.now();
+      }
+      img.style.display = '';
+      document.getElementById('cam-index').value = String(d.index);
+      ov.style.display = 'none';
+      info.textContent = `${d.backend}:${d.index}  ${d.w}x${d.h}  ${Number(d.fps).toFixed(1)} fps  重连${d.reconnects}次  ${d.message}`;
+    } else {
+      badge.textContent = '相机 无信号'; badge.className = 'badge off';
+      ov.textContent = d.message || '无信号'; ov.style.display = ''; img.style.display = 'none';
+      info.textContent = `${d.backend}:${d.index}  失败${d.fails}帧  重连${d.reconnects}次`;
+    }
+  }).catch(() => {});
+}
+document.getElementById('cam-index').onchange = (ev) => {
+  fetch('/cam/set_index', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({index: Number(ev.target.value)})}).then(r => r.json())
+    .then(d => toast(d.message || '切换中…'));
+};
+document.getElementById('btn-snap').onclick = () => {
+  fetch('/cam/snapshot', {method:'POST'}).then(r => r.json()).then(d => {
+    toast(d.ok ? `${d.message}\n${d.image}\n${d.joints_file}` : (d.message || '截图失败'));
+  }).catch(() => toast('截图失败'));
+};
+
+// ================= 电流曲线 =================
+const MAX_POINTS = 100;
+const hist = [];
+let chart = null;
+function initChart() {
+  const el = document.getElementById('curChart');
+  if (typeof Chart === 'undefined') { el.parentElement.innerHTML = '<div class="hint">Chart.js 未加载（离线无法访问 CDN）。</div>'; return; }
+  chart = new Chart(el, {
+    type: 'line',
+    data: { labels: [], datasets: FINGERS.map(f => ({
+      label: JNAME[f] + '(mA)', data: [], borderColor: FCOLORS[f],
+      borderWidth: 1.6, pointRadius: 0, tension: 0.25, fill: false })) },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      scales: {
+        x: { ticks: { color: '#8b98a9', maxTicksLimit: 8 }, grid: { color: '#1f2733' } },
+        y: { beginAtZero: true, suggestedMax: 500, ticks: { color: '#8b98a9' }, grid: { color: '#1f2733' },
+             title: { display: true, text: 'mA', color: '#8b98a9' } },
+      },
+      plugins: { legend: { labels: { color: '#e6edf3', boxWidth: 14 } } },
+    },
+  });
+}
+function pushHistory(snap) {
+  const j = snap.joints || {};
+  const t = new Date((snap.ts || Date.now()/1000) * 1000);
+  hist.push({
+    label: t.toLocaleTimeString('zh-CN', {hour12:false}),
+    data: FINGERS.map(f => j[f] ? (j[f].current ?? 0) : 0),
+  });
+  if (hist.length > MAX_POINTS) hist.shift();
+  if (!chart) return;
+  chart.data.labels = hist.map(h => h.label);
+  FINGERS.forEach((f, i) => { chart.data.datasets[i].data = hist.map(h => h.data[i]); });
+  chart.update('none');
+}
+
+// ================= 关节状态表 =================
+function renderJoints(snap) {
+  const j = snap.joints || {};
+  const rows = document.getElementById('joint-rows');
+  rows.innerHTML = '';
+  for (const f of FINGERS) {
+    const d = j[f]; if (!d) continue;
+    const tr = document.createElement('tr');
+    const errCls = (d.error && d.error !== 0) ? 'err-bad' : 'err-ok';
+    tr.innerHTML = `
+      <td style="color:${FCOLORS[f]};font-weight:600">${d.name}</td>
+      <td class="num">${d.degree==null?'--':Number(d.degree).toFixed(1)}</td>
+      <td class="num">${d.current==null?'--':d.current}</td>
+      <td class="num">${d.velocity==null?'--':Number(d.velocity).toFixed(1)}</td>
+      <td class="num">${d.temperature==null?'--':d.temperature}</td>
+      <td class="${errCls}">${d.error_text}</td>`;
+    rows.appendChild(tr);
+  }
+}
+
+// ================= 套袋阶段 =================
+let selectedPhaseIdx = -1;   // 最近一次「载入滑条」的阶段行
+function renderPhases() {
+  const box = document.getElementById('phase-rows');
+  box.innerHTML = '';
+  phases.forEach((ph, i) => {
+    const row = document.createElement('div');
+    row.className = 'phase-row' + (ph.enabled ? '' : ' disabled');
+    row.dataset.i = i;
+    const cells = FINGERS.map(f => {
+      const [mn, mx] = JRANGE[f];
+      return `<input type="number" data-f="${f}" min="${mn}" max="${mx}" step="1"
+        value="${Number(ph.target[f]).toFixed(0)}">`;
+    }).join('');
+    row.innerHTML = `
+      <input type="checkbox" data-role="en" ${ph.enabled ? 'checked' : ''} title="勾选后参与自动连跑">
+      <div><div class="nm" style="color:${['#f87171','#34d399','#38bdf8','#a78bfa','#fbbf24'][i % 5]}">${ph.name}</div>
+           <div class="ds">${ph.desc || ''}</div></div>
+      ${cells}
+      <input type="number" data-role="dwell" min="0" step="0.1" value="${Number(ph.dwell ?? 1).toFixed(1)}">
+      <div class="phase-ops">
+        <button class="mini primary" data-role="run">执行</button>
+        <button class="mini" data-role="load">载入滑条</button>
+      </div>`;
+    row.querySelector('[data-role=en]').addEventListener('change', ev => {
+      phases[i].enabled = ev.target.checked;
+      row.classList.toggle('disabled', !ev.target.checked);
+    });
+    row.querySelector('[data-role=run]').onclick = () => saveThenRun([i]);
+    row.querySelector('[data-role=load]').onclick = () => {
+      selectedPhaseIdx = i;
+      FINGERS.forEach(f => {
+        const sl = document.getElementById('sl-' + f), out = document.getElementById('out-' + f);
+        sl.value = row.querySelector(`[data-f="${f}"]`).value;
+        out.textContent = Number(sl.value).toFixed(1) + '°';
+      });
+      toast('已载入「' + phases[i].name + '」到滑条，可微调后「写回所选阶段」');
+    };
+    box.appendChild(row);
+  });
+}
+function collectPhases() {
+  const rows = document.querySelectorAll('#phase-rows .phase-row');
+  const out = [];
+  rows.forEach(row => {
+    const i = Number(row.dataset.i);
+    const target = {};
+    FINGERS.forEach(f => { target[f] = Number(row.querySelector(`[data-f="${f}"]`).value); });
+    out.push({
+      id: phases[i].id, name: phases[i].name, desc: phases[i].desc,
+      target, dwell: Number(row.querySelector('[data-role=dwell]').value),
+      enabled: row.querySelector('[data-role=en]').checked,
+    });
+  });
+  return out;
+}
+function savePhases() {
+  return fetch('/api/phases', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({phases: collectPhases()})}).then(r => r.json());
+}
+let runSeq = 0;
+function saveThenRun(indices) {
+  savePhases().then(d => {
+    if (!d.ok) { toast(d.message || '保存阶段参数失败'); return; }
+    if (indices) {
+      fetch('/api/phase/auto', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({indices})}).then(r => r.json()).then(dd => toast(dd.message));
+    }
+  });
+}
+function pollPhase() {
+  fetch('/api/phase/status').then(r => r.json()).then(p => {
+    const el = document.getElementById('phase-progress');
+    if (p.running) el.textContent = `▶ ${p.message}`;
+    else if (p.message) el.textContent = p.message;
+    window._phaseBusy = !!p.running;
+  }).catch(() => {});
+}
+document.getElementById('btn-ph-save').onclick = () => savePhases().then(d => toast(d.message));
+document.getElementById('btn-ph-reset').onclick = () => {
+  if (!confirm('恢复默认阶段参数？当前修改将被覆盖（未保存的修改会丢失）。')) return;
+  fetch('/api/phases/reset', {method:'POST'}).then(r => r.json()).then(d => {
+    if (d.ok) { phases = d.phases; renderPhases(); toast(d.message); }
+  });
+};
+document.getElementById('btn-ph-auto').onclick = () => {
+  const idx = [];
+  document.querySelectorAll('#phase-rows .phase-row').forEach(row => {
+    if (row.querySelector('[data-role=en]').checked) idx.push(Number(row.dataset.i));
+  });
+  if (!idx.length) { toast('请至少勾选一个阶段'); return; }
+  savePhases().then(d => {
+    if (!d.ok) { toast(d.message || '保存失败'); return; }
+    fetch('/api/phase/auto', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({indices: idx})}).then(r => r.json()).then(dd => toast(dd.message));
+  });
+};
+document.getElementById('btn-ph-stop').onclick = () => {
+  fetch('/api/phase/stop', {method:'POST'}).then(r => r.json()).then(() => toast('已发送停止请求'));
+};
+document.getElementById('btn-writeback').onclick = () => {
+  if (selectedPhaseIdx < 0) { toast('请先在某阶段行点「载入滑条」选中它'); return; }
+  const t = getSliderTarget();
+  FINGERS.forEach(f => { phases[selectedPhaseIdx].target[f] = t[f]; });
+  savePhases().then(d => { renderPhases(); toast(d.ok ? `已写回「${phases[selectedPhaseIdx].name}」` : (d.message||'失败')); });
+};
+
+// ================= 手动滑条 =================
+function buildSliders() {
+  const box = document.getElementById('sliders');
+  box.innerHTML = '';
+  for (const f of FINGERS) {
+    const [mn, mx] = jointRanges[f];
+    const row = document.createElement('div');
+    row.className = 'slider-row';
+    row.innerHTML = `
+      <label style="color:${FCOLORS[f]}">${JNAME[f]}</label>
+      <input type="range" id="sl-${f}" min="${mn}" max="${mx}" step="0.5" value="${mn}">
+      <output id="out-${f}">${mn}°</output>`;
+    box.appendChild(row);
+    const sl = row.querySelector('input');
+    sl.addEventListener('input', () => {
+      document.getElementById('out-' + f).textContent = Number(sl.value).toFixed(1) + '°';
+      if (liveMode) livePending[f] = Number(sl.value);
+    });
+  }
+}
+function getSliderTarget() {
+  const t = {};
+  for (const f of FINGERS) t[f] = Number(document.getElementById('sl-' + f).value);
+  return t;
+}
+
+// ================= 实时生效模式 =================
+let liveMode = false;
+let livePending = {};
+let liveTimer = null;
+window._playBusy = false;
+window._phaseBusy = false;
+function flushLive() {
+  if (!liveMode) { clearInterval(liveTimer); liveTimer = null; return; }
+  if (window._playBusy || window._phaseBusy) { livePending = {}; return; }
+  const keys = Object.keys(livePending);
+  if (!keys.length) return;
+  const target = {};
+  keys.forEach(k => { target[k] = livePending[k]; });
+  livePending = {};
+  fetch('/api/move_all', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({target, live: true})}).catch(() => {});
+}
+document.getElementById('live-mode').onchange = (ev) => {
+  liveMode = ev.target.checked;
+  if (liveMode) {
+    if (!liveTimer) liveTimer = setInterval(flushLive, 120);
+    toast('实时模式已开启：拖动滑杆立即生效（注意安全，急停按钮在右上）');
+  } else {
+    livePending = {};
+    toast('实时模式已关闭：恢复「立即执行」按钮方式');
+  }
+};
+
+// ================= 序列设计器 =================
+let actions = [];
+function renderActions() {
+  const list = document.getElementById('seq-list');
+  list.innerHTML = '';
+  if (!actions.length) { list.innerHTML = '<div class="hint">暂无动作，先在上方设角度后点「加入序列」。</div>'; return; }
+  actions.forEach((a, i) => {
+    const div = document.createElement('div');
+    div.className = 'seq-item';
+    div.dataset.i = i;
+    if (i === selectedSeqIdx) div.style.borderColor = '#38bdf8';
+    const detail = FINGERS.map(f => `${JNAME[f]} ${a[f]}°`).join(' · ');
+    div.innerHTML = `<span class="idx">#${i+1}</span><span class="detail">${detail}</span>`;
+    div.addEventListener('click', () => { selectedSeqIdx = i; renderActions(); });
+    list.appendChild(div);
+  });
+}
+function renderSaved() {
+  fetch('/api/sequences').then(r => r.json()).then(d => {
+    const list = document.getElementById('saved-list');
+    list.innerHTML = '';
+    if (!d.sequences || !d.sequences.length) { list.innerHTML = '<div class="hint">暂无已保存序列。</div>'; return; }
+    d.sequences.forEach(s => {
+      const div = document.createElement('div');
+      div.className = 'saved-item';
+      div.innerHTML = `<span class="nm">${s.name}</span><span class="st">${s.steps} 步 · ${s.saved}</span>
+        <button data-load="${s.name}">加载</button><button data-del="${s.name}" style="color:var(--danger)">删除</button>`;
+      div.querySelector('[data-load]').onclick = () => loadSequence(s.name);
+      div.querySelector('[data-del]').onclick = () => {
+        fetch('/api/sequences/' + encodeURIComponent(s.name), {method:'DELETE'}).then(r=>r.json())
+          .then(() => { toast('已删除 ' + s.name); renderSaved(); });
+      };
+      list.appendChild(div);
+    });
+  });
+}
+function loadSequence(name) {
+  fetch('/api/sequences/' + encodeURIComponent(name)).then(r => r.json()).then(d => {
+    if (!d || !d.actions) { toast('加载失败'); return; }
+    actions = d.actions.map(a => ({1:a['1']??a[1]??0, 2:a['2']??a[2]??0, 3:a['3']??a[3]??0, 4:a['4']??a[4]??0}));
+    selectedSeqIdx = -1;
+    renderActions();
+    document.getElementById('seq-name').value = d.name;
+    toast('已加载 ' + name + '（' + actions.length + ' 步）');
+  });
+}
+
+// ================= 轮询手状态 =================
+async function tick() {
+  try {
+    const snap = await (await fetch('/api/status')).json();
+    const conn = document.getElementById('conn-badge');
+    const sim = document.getElementById('sim-badge');
+    if (snap.connected) { conn.textContent = '手 已连接'; conn.className = 'badge on'; }
+    else { conn.textContent = '手 未连接'; conn.className = 'badge off'; }
+    sim.style.display = snap.sim ? '' : 'none';
+    document.getElementById('dev-info').textContent = snap.sim
+      ? '模拟数据' : (snap.device_id ? `ID=${snap.device_id} FW=${snap.firmware}` : '');
+    pushHistory(snap);
+    renderJoints(snap);
+  } catch (e) { /* 服务未就绪 */ }
+  try {
+    const p = await (await fetch('/api/play/status')).json();
+    const el = document.getElementById('play-progress');
+    if (p.playing) el.textContent = `▶ 重放中：${p.message}（${p.index}/${p.total}）` + (p.recording ? ' ●REC' : '');
+    else if (p.message) el.textContent = p.message;
+    window._playBusy = !!p.playing;
+    if (p.record_path && p.record_path !== window._lastRecPath) {
+      window._lastRecPath = p.record_path;
+      toast('电流CSV已保存：' + p.record_path);
+    }
+  } catch (e) {}
+}
+
+// ================= 事件绑定 =================
+function bind() {
+  document.getElementById('btn-exec').onclick = () => {
+    const t = getSliderTarget();
+    fetch('/api/move_all', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({target: t})}).then(r => r.json()).then(d => toast(d.ok ? '已发送目标角度' : (d.message || '失败')));
+  };
+  document.getElementById('btn-add').onclick = () => {
+    actions.push(getSliderTarget());
+    selectedSeqIdx = actions.length - 1;
+    renderActions();
+  };
+  document.getElementById('btn-del').onclick = () => {
+    if (selectedSeqIdx < 0) { toast('请先点选要删除的动作'); return; }
+    actions.splice(selectedSeqIdx, 1);
+    selectedSeqIdx = -1; renderActions();
+  };
+  document.getElementById('btn-up').onclick = () => {
+    if (selectedSeqIdx <= 0) { toast('无法上移'); return; }
+    [actions[selectedSeqIdx-1], actions[selectedSeqIdx]] = [actions[selectedSeqIdx], actions[selectedSeqIdx-1]];
+    selectedSeqIdx--; renderActions();
+  };
+  document.getElementById('btn-down').onclick = () => {
+    if (selectedSeqIdx < 0 || selectedSeqIdx >= actions.length - 1) { toast('无法下移'); return; }
+    [actions[selectedSeqIdx+1], actions[selectedSeqIdx]] = [actions[selectedSeqIdx], actions[selectedSeqIdx+1]];
+    selectedSeqIdx++; renderActions();
+  };
+  document.getElementById('btn-save').onclick = () => {
+    const name = document.getElementById('seq-name').value.trim();
+    if (!name) { toast('请输入序列名称'); return; }
+    if (!actions.length) { toast('动作列表为空'); return; }
+    fetch('/api/sequences', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({name, actions})}).then(r => r.json()).then(d => {
+        toast(d.ok ? d.message : (d.message || '保存失败')); renderSaved();
+      });
+  };
+  document.getElementById('btn-play').onclick = () => {
+    const name = document.getElementById('seq-name').value.trim();
+    if (!name) { toast('请输入要重放的序列名称'); return; }
+    const interval = Number(document.getElementById('play-interval').value) || 1.0;
+    const record = document.getElementById('rec-csv').checked;
+    fetch('/api/play', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({name, interval, record})}).then(r => r.json()).then(d => toast(d.message || (d.ok ? '开始重放' : '失败')));
+  };
+  document.getElementById('btn-play-stop').onclick = () => {
+    fetch('/api/play/stop', {method:'POST'}).then(r => r.json()).then(() => toast('已发送停止请求'));
+  };
+  document.getElementById('btn-home').onclick = () => {
+    fetch('/api/home', {method:'POST'}).then(r => r.json()).then(d => toast(d.message || '已回零位'));
+  };
+  document.getElementById('btn-clear').onclick = () => {
+    fetch('/api/clear_error', {method:'POST'}).then(r => r.json()).then(d => toast(d.message || '已清错'));
+  };
+  document.getElementById('btn-estop').onclick = () => {
+    if (!confirm('确认急停？将对四关节发零力矩，并中止阶段/序列执行。')) return;
+    fetch('/api/estop', {method:'POST'}).then(r => r.json()).then(d => toast(d.message || '已急停'));
+  };
+}
+
+// ================= 启动 =================
+initChart();
+buildSliders();
+fetch('/api/phases').then(r => r.json()).then(d => { if (d.ok) { phases = d.phases; renderPhases(); } });
+renderActions();
+renderSaved();
+bind();
+tick(); pollCam(); pollPhase();
+setInterval(tick, 250);
+setInterval(pollCam, 1000);
+setInterval(pollPhase, 300);
+</script>
+</body>
+</html>

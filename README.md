@@ -1,23 +1,23 @@
 # 葡萄双臂套袋机器人 · DDC 2026 地瓜机器人黑客松
 
-> 把「摘 / 套 / 压实」这类重复、易疲劳、依赖农艺经验的动作，变成可复现、可回放、可追溯的自动化流程。
+> 把「定位 / 套袋 / 压实」这类重复、易疲劳、依赖农艺经验的动作，变成可复现、可单步调试、可追溯的自动化流程。
 
-本仓库是 **DDC 2026 黑客松参赛项目**的公开仓库：项目说明、硬件与软件架构、复现方法、测试结果，以及赛前已积累的工程过程留痕（docs/过程留痕/）。
+本仓库是 **DDC 2026 黑客松参赛项目**的公开仓库：早期框架说明与过程留痕（赛前夹爪 + 压头方案）保留在 `docs/`，当前真机代码、部署脚本与 Web 控制台已上传。
 
-> 本仓库当前为框架版：目录骨架、文档与占位说明已就位，源码由团队成员按目录约定自行上传。
-> 标有 TODO（团队填写）的段落需在提交前补齐。
+> 当前真机方案已不是框架版里的「慧灵夹爪 + EL05 压头」，而是 **RDK X5 + 两台 AgileX PiPER-X 机械臂 + DexHand021 S 三指灵巧手 + 掌心 UVC 相机**。本 README 按现场实机实现补齐了架构、复现方法、现场新增与测试结果；需要队员名单核对的条目标注为「待确认」。
 
 ---
 
 ## 1. 项目简介
 
-**一句话**：一套「夹爪持袋 + 电机压头压实」的双执行机构套袋控制系统，通过统一的动作组编排把一次套袋拆解成可校验、可急停、可复现的步骤序列。
+**一句话**：一套笔记本浏览器控制的双臂套袋系统，由板端 `web/server.py` 把数字键盘指令翻译成机械臂、夹爪与灵巧手动作，并把一次套袋固化为可急停、可逐步放行的 13 步流程。
 
-- 任务：葡萄果穗套袋（果穗定位 → 套袋 → 压实封口）
-- 执行机构：电动夹爪（持袋、开合、袋口定向）+ EL05 空心杯电机（作为压头压实袋口）
-- 控制端：PC（Windows）+ PEAK PCAN-USB（电机 CAN）+ RS485（夹爪）
-- 决策端：视觉与农艺决策由团队另一条视觉工程承担，与执行端的融合方式见第 8 节（TODO）
-- 交付形态：本地 Web 控制台（动作组编辑器 + 遥测 + 故障诊断）+ CLI 动作组执行器 + 离线自检套件
+- 任务：葡萄果穗套袋（双臂就位 → 灵巧手占位 → 夹爪夹紧 → 复位）
+- 执行机构：两台 AgileX PiPER-X 六轴臂（臂1 自带夹爪）+ DexHand021 S 三指灵巧手
+- 控制端：RDK X5（Ubuntu 22.04 / aarch64）+ `/root/piper_test/rdk_x5/.venv`
+- 操作端：笔记本浏览器 `web/console.html`，HTTP API 带 `X-Auth-Token`
+- 决策端：当前未接入视觉识别；UVC 相机已接入板端但 13 步流程不调用
+- 交付形态：极简数字键盘 Web 控制台 + CLI 控制台 + 板端部署包 + 过程文档
 
 ---
 
@@ -26,12 +26,12 @@
 葡萄套袋作业目前高度依赖人工，三个现实痛点：
 
 1. **重复度高、强度大**：单穗套袋是高频重复动作，长期作业易疲劳，效率与质量随疲劳下降。
-2. **质量口径难统一**：袋口压实的力度与时机直接影响袋内温湿度与病果率；人工执行差异大，缺少可量化的过程数据。
-3. **过程不可追溯**：出了问题只能看结果，无法回放当时的力度曲线、时序与故障码。
+2. **质量口径难统一**：双臂到位角度、灵巧手占位与夹爪行程需要反复微调，人工执行差异大。
+3. **过程不可追溯**：出了问题只能看结果，无法逐步回放角度、错误码与动作耗时。
 
-本项目把这套动作工程化：用动作组把作业流程固化下来，用遥测与日志把过程留痕，用离线自检保证每次改动不破坏既有行为。
+本项目把动作工程化：13 步流程每步执行前暂停，允许点动微调并即时修改两臂目标、夹爪行程和灵巧手参数；流程状态记录每步结果、耗时与故障原因。
 
-**适用边界**：本仓库聚焦执行与编排侧（双执行机构协同、动作组、故障处理、过程留痕）。视觉识别与农艺决策由团队另一条视觉工程承担。
+**适用边界**：本仓库聚焦执行与编排侧（双臂协同、灵巧手分步、流程单步调试、故障处理）。视觉识别与农艺决策尚未接入当前流程。
 
 ---
 
@@ -40,74 +40,62 @@
 ### 3.1 硬件拓扑
 
 ```text
-        ┌──────────── 执行机构（PC 侧）────────────┐
-        │   慧灵 Z-ERG-20C 电动夹爪                │
-        │   RS485 / Modbus-RTU  115200  从机地址 1   │
-        │   行程 0–20 mm，旋转 ±1000°，旋转 0–1080°/s │
-        │        ▲ 持袋、开合、袋口定向              │
-        │        │                                 │
-        │        │   PEAK PCAN-USB                   │
-        │        │   PCAN_USBBUS1 @ 1 Mbit/s          │
-        │        │   CAN ID 1，主机 ID 253             │
-        │        │        ▼                        │
-        │        │   EL05 空心杯电机（作为压头）        │
-        │        │   压实力矩上限 2.0 N·m              │
-        │        │   过载阈值 2.2 N·m / 0.15 s         │
-        │        │   最低压实供电 18 V（VBUS 遥测）      │
-        │        │        ▼                        │
-        │        │   压实袋口（压曲线可回放）            │
-        └──────────────┬─────────────────────────┘
-                       │  HTTP  127.0.0.1:8770
-        ┌──────────────▼─────────────────────────┐
-        │  控制台 web/index.html                  │
-        │  动作组编辑器 · 遥测面板 · 故障诊断 · 日志 │
-        └────────────────────────────────────────┘
+笔记本浏览器  web/console.html
+      │  HTTP / JSON（X-Auth-Token）
+      ▼
+RDK X5: web/server.py（Python 标准库 HTTP 服务）
+      │
+      ├── piper_sdk + python-can ──► can_arm1 ──► 臂1（六轴 + 夹爪）
+      │                         └─► can_arm2 ──► 臂2（六轴）
+      │
+      ├── dexhand_sdk_python ──► libdexhand.so + libusb
+      │                         └─► ZLG USBCANFD-100U-mini ──► DexHand021 S
+      │
+      └── /dev/video*（UVC 相机，当前流程未使用）
 ```
 
-补充说明：
-
-- 电机侧另有串口回退链路（COM @ 921600，自动波特率探测），用于 PCAN 不可用时降级调试。
-- 夹爪旋转为可独立使能的子轴；负角度指令与使能按钮的历史问题见 docs/过程留痕/2026-10-20-旋转负角度与使能按钮修复.md。
+- 两路机械臂走 SocketCAN，接口名按 USB 序列号固定为 `can_arm1` / `can_arm2`，1 Mbps、sample-point 0.750。
+- 灵巧手走厂商私有 USB 链路，不产生 `canX` 接口；`can0` 是板载 SPI CAN，与本项目无关。
+- 掌心相机走 V4L2，是第三条独立链路。
 
 ### 3.2 软件分层
 
-下列模块均为本仓库自研代码（源码待团队上传）：
+| 层 | 文件 | 职责 |
+| --- | --- | --- |
+| 操作层 | `web/console.html`、`web/index.html` | 数字键盘控制台、13 步序列、参数微调面板、状态与日志 |
+| HTTP 层 | `web/server.py` | API、全局运动锁、单步流程状态机、夹爪到位复核、参数覆盖 |
+| 机械臂层 | `cli/arm/test_enable_toggle.py`、`arm_console.py`、`dual_arm_flow.py` | `piper_sdk` 封装、使能/关节/夹爪/灵巧手业务函数 |
+| 板端迁移 | `rdk_x5/deploy.sh`、`migrate.py`、udev 规则 | Linux 部署、双 CAN 固定命名、灵巧手 SDK 环境 |
+| 命令行 | `cli/arm/piper_console.py` | 数字键盘 TUI（8 步流程，点位在 `cli/arm/flow.json`） |
+| 远程工具 | `rdk_ssh.py`、`rdk_put.py`、`rdk_sftp.py` | 开发机到板端的命令/文件传输，密码从 `RDK_PWD` 读取 |
+| 文档 | `README.md`、`docs/`、`rdk_x5/*.md` | 框架说明、产品手册、过程留痕、USB 绑定与排障记录 |
 
-- link/core.py — 联动核心：设备连接管理 + 动作组执行引擎 + 急停
-- link/sequence.py — 动作组模型：步骤定义、默认值、校验、读写；STEP_DEFS 是单一事实来源，前端据此动态生成步骤编辑器
-- link/drivers.py — 夹爪 / 电机驱动封装：参数先校验后下发，不静默截断非法值
-- link/faults.py — EL05 type 2 反馈帧 bit21~16 六位故障位图解码（fault=1 = bit16 = 欠压）
-- link/zero.py — 各轴手动置零基准（电机 / 夹爪旋转）
-- link/logbus.py — 根 logger 汇聚夹爪与电机两套库日志到同一文件
-- link/server.py — 单端口 8770 HTTP 服务，轮询式遥测（非 WebSocket）
-- web/index.html — 本地控制台前端：步骤编辑器 / 遥测面板 / 故障诊断 / 日志查看
-- run.py — CLI 动作组执行器，支持 --list / --group（id 或名称）/ --file / --no-connect，退出码 0/1/2/3
-- selftest.py — 离线自检：用假驱动替身跑通全链路，不依赖硬件
-- tools/press_profile.py — 压实曲线分析；tools/read_fault_code.py — 故障码解读；tools/ui_focus_test.js — 前端焦点回归
-- pcan_status.py — PCAN 通道状态；probe_hw.py — 夹爪串口与电机链路探测
+`web/server.py` 复用板端 `cli/test_enable_toggle.py`、`cli/arm/arm_console.py`、`cli/arm/dual_arm_flow.py`，因此板端必须保留完整 `cli/` 目录。Web 层只用标准库，运动层依赖 `python-can`、`piper_sdk` 与灵巧手 aarch64 SDK。
 
-**非自研、不予收录**：zerg_gripper（慧灵夹爪库）、el05_can（EL05 电机库）通过 config.json 的 paths 注入 sys.path；PCANBasic.dll 由 PEAK-System 驱动提供；EL05 使用说明书 PDF 有版权，仅本地保留。
+### 3.3 关键工程约定
 
-### 3.3 两个关键工程约定
-
-**① 硬件调用单线程串行化**：两个底层库都没有加锁，并发调用同一设备会互相错帧。因此 HTTP 线程只读写状态快照、不直接碰硬件；所有硬件调用由 Runner 在单一线程顺序执行；电机反馈流是驱动自己的后台线程，只读反馈。
-
-**② 急停是复合动作**：急停同时做四件事 —— 终止动作组 → 停电机位置流 → 发停止帧 → 停夹爪旋转。
-
-**③ 电机反馈必须主动下发**：EL05 固件不主动上报，监控角度必须持续下发命令流，反馈超时即停发。
+1. **运动指令串行化**：所有动作在服务端全局锁内执行；一次只驱动当前设备，多开页面会互相打断连续点动。
+2. **急停是复合动作**：`0` 会停止连续点动、夹爪力矩清零、两臂立即失能；伸展姿态会掉力下垂。
+3. **双 CAN 固定命名**：只认 `can_arm1` / `can_arm2`，不跑官方 `can_activate.sh` / `can_config.sh`，避免接口漂移动错臂。
+4. **灵巧手分步 + 限速**：`hand_speed=150`、`hand_max_step=10°`，大角度拆成小步；速度传 `0` 会超调，SDK 到位等待也不能压缩过头。
+5. **夹爪实测复核**：底层 8s 等待超时后，若实测行程与目标误差 ≤1.5 mm 仍判成功。
+6. **单步默认开启**：`FlowState.step_mode` 默认 `true`，每步执行前暂停；`elapsed` 只统计动作耗时，不含人工等待。
 
 ---
 
 ## 4. 硬件连接
 
-- 慧灵 Z-ERG-20C 电动夹爪：RS485 / Modbus-RTU，115200，从机地址 1，行程 0–20 mm，旋转 ±1000°，旋转速度 0–1080°/s。串口号在 config.json 中可设为 auto 自动探测。
-- EL05 空心杯电机（压头）：主链路 PEAK PCAN-USB，PCAN_USBBUS1 @ 1 Mbit/s，CAN ID 1，主机 ID 253；串口回退链路 COM @ 921600，自动波特率探测。
-- 压实力矩上限 2.0 N·m；过载阈值 2.2 N·m / 0.15 s；最低压实供电 18 V，VBUS 遥测用于监控压实过程供电跌落。
-- 视觉决策端：TODO（团队填写）——与执行端的通信方式待补充。
+| 设备 | 关键参数 | 板端入口 |
+| --- | --- | --- |
+| 第一臂 candleLight SN `004B0042…` | `1d50:606f`，SocketCAN 1 Mbps | `can_arm1` |
+| 第二臂 candleLight SN `004B003F…` | `1d50:606f`，SocketCAN 1 Mbps | `can_arm2` |
+| DexHand021 S + ZLG USBCANFD-100U-mini | `3068:0009`，厂商私有 USB 协议 | libusb / `libdexhand.so` |
+| 掌心 UVC 相机 | `1e45:8022` | `/dev/video*` |
 
-完整线束、上电顺序与故障码对照见 docs/gripper-motor-link-manual.md。
-
-> 电机压实力矩上限为 2.0 N·m，过载阈值 2.2 N·m / 0.15 s。调整压实参数前请先阅读手册，避免损坏压头或袋体。
+- udev 规则：`rdk_x5/99-piper-can.rules`（按序列号绑定两臂）、`rdk_x5/99-dexrobot-libusb.rules`（ZLG 权限）。
+- 完整 USB 口映射、漂移时间线与排错见 [`rdk_x5/USB-CAN绑定说明.md`](rdk_x5/USB-CAN绑定说明.md)。
+- 早期框架版的夹爪/电机线束与故障码见 [`docs/gripper-motor-link-manual.md`](docs/gripper-motor-link-manual.md)，仅供赛前过程留痕参考，不是当前真机链路。
+- 板子重新上电后 `can_arm1/2` 会变成 DOWN，Web 服务也会消失，必须按第 6 节恢复。
 
 ---
 
@@ -115,149 +103,165 @@
 
 ### 5.1 环境
 
-- Python 3.11（开发与自检环境：Windows + Python 3.11.9）
-- python -m pip install -r requirements.txt（第三方依赖仅 python-can）
-- PEAK-System PCAN 驱动（提供 PCANBasic.dll；电机走 CAN 时必需）
+- 板端：RDK X5 / RDK OS 3.5.0 / Ubuntu 22.04 / aarch64 / Python 3.10+
+- 开发机：Windows + Python 3.11（SSH 工具、语法检查、无硬件 demo）
+- Python 依赖：`python-can==4.6.1`、`typing_extensions`、`paramiko`；详见 [`requirements.txt`](requirements.txt)
+- 系统包：`can-utils`、`iproute2`、`ethtool`、`usbutils`、`v4l-utils`、`libusb`
 
 ### 5.2 外部工程依赖（本仓库不收录厂商源码）
 
-夹爪与电机的通信封装来自两个独立厂商工程，通过 config.json 的 paths 注入 sys.path：
+- `piper_sdk` 源码与 `dexhand_sdk_python` / `dexhand_sdk_cpp` aarch64 动态库体积大或有授权限制，通过 `sdk/` 单独部署到板端 `/root/piper_test/`，不在 git 中。
+- `sdk/dexrobot/`、`sdk/_packages/`、`sdk/hand/`、日志与 `tmp/` 均已 gitignore。
+- 板端目录根为 `/root/piper_test/`（本次实机 `root@10.10.2.14`），`rdk_x5/.venv` 位置不可移动。
 
-```json
-{
-  "paths": {
-    "gripper_project": "D:\\\\dhgrippercontrol-system-master\\\\zerg20c",
-    "motor_project": "D:\\\\el05control-master"
-  }
-}
-```
-
-换机器时把这两个路径指向对应工程根目录即可（目录名可自定义，只要里面能找到 zerg_gripper / el05_can 包）。出于版权与体积考虑，本仓库不收录这两个工程的源码。
-
-### 5.3 硬件链路自检（可选）
+### 5.3 硬件链路自检
 
 ```bash
-python pcan_status.py     # 查看 PCAN 通道状态
-python probe_hw.py        # 探测夹爪串口与电机链路
+# 开发机
+RDK_PWD=<密码> python rdk_ssh.py "ip -br link show type can | grep arm; ss -tln | grep 8080"
+# 板端
+./rdk_x5/deploy.sh check
+candump can_arm1        # 应看到 0x2A1~0x2A8 反馈帧
+lsusb -d 3068:0009      # ZLG 盒
 ```
 
 ---
 
 ## 6. 运行方法
 
+### 6.1 板子重新上电后恢复
+
 ```bash
-# 1) 安装依赖
-python -m pip install -r requirements.txt
-
-# 2) 离线自检（不接硬件，验证代码路径完好）
-python selftest.py
-
-# 3) 启动联动控制台（默认 127.0.0.1:8770，自动打开浏览器）
-python serve.py
-python serve.py --port 9000 --no-browser
-
-# 4) 命令行执行动作组
-python run.py --list                      # 列出全部动作组
-python run.py --group 1                   # 按 id 执行
-python run.py --group 套袋                # 按名称执行
-python run.py --file my_sequence.json     # 执行自定义动作组文件
-
-# 5) 辅助工具
-python tools/read_fault_code.py <code>    # 故障码解读
-python tools/press_profile.py             # 压实曲线分析
+cd dpg-hackson
+RDK_PWD=<密码> python rdk_ssh.py "for c in can_arm1 can_arm2; do ip link set \$c down; ip link set \$c type can bitrate 1000000 sample-point 0.750 restart-ms 100; ip link set \$c txqueuelen 1000; ip link set \$c up; done"
+RDK_PWD=<密码> python rdk_ssh.py "cd /root/piper_test && setsid rdk_x5/.venv/bin/python web/server.py --host 0.0.0.0 --port 8080 --token piper >log/web_server.log 2>&1 < /dev/null &"
 ```
 
-动作组文件 sequences.json 与零点配置 zero.json / zero.default.json 均为 JSON，可直接编辑。动作组执行前的自动备份与运行记录写入日志目录（路径见 config.json）。
+第二条命令可能因 SSH 通道未释放显示本地超时，服务已由 `setsid` 脱离会话；用 `RDK_PWD=<密码> python rdk_ssh.py "pgrep -af web/server.py; ss -tln | grep 8080"` 确认。
+
+### 6.2 启动 Web 服务
+
+```bash
+# 板端
+cd /root/piper_test
+rdk_x5/.venv/bin/python web/server.py --host 0.0.0.0 --port 8080 --token piper
+
+# 开发机无硬件自检
+python web/server.py --demo --port 8080
+```
+
+浏览器打开：
+
+```text
+http://10.10.2.14:8080/console.html?token=piper&auto=1
+```
+
+也可双击本地 `web/console.html`，在页面里填 `http://10.10.2.14:8080` 与令牌 `piper`。
+
+### 6.3 单步调试 13 步流程
+
+1. 点「两臂使能」（或由流程第 1 步自动使能）。
+2. 在「起始步」填编号，点「从该步单步跑」；也可按 `9 → Enter`。
+3. 暂停时横幅显示下一步编号与标题，序列里该步标为「待放行」。
+4. 用 `/` `*` 切设备、`1`–`6` 选轴、`-` / `+` 点动，或在面板改两臂目标、夹爪、灵巧手参数后点「应用全部微调」。
+5. 按 `n` / `Enter` 或点「放行本步」；随后自动在下一步前暂停。
+6. `0` 急停，故障态 `+` 重试 / `-` 跳过，`Esc` / `q` 安全收工。
+
+### 6.4 其他命令
+
+```bash
+# 开发机语法检查
+python -m py_compile web/server.py cli/arm/*.py rdk_x5/*.py
+# 迁移生成器校验（当前 hand 侧规则需同步，见第 13 节）
+python rdk_x5/migrate.py --check
+# 板端 TUI 控制台（8 步流程）
+cd /root/piper_test && rdk_x5/.venv/bin/python cli/arm/piper_console.py
+# 本地无硬件模拟
+python cli/arm/piper_console.py --sim --plain --keys '9|~'
+```
 
 ---
 
 ## 7. 已有基础（赛前已完成的工程底座）
 
-- 双执行机构打通：夹爪（持袋、开合、旋转）与 EL05 电机压头（压实）已在真实硬件上完成联动，动作组可跑通套袋流程。
-- 动作组编排体系：STEP_DEFS 单一事实来源驱动的步骤编辑器、校验、默认值补全、执行引擎、备份与回放，形成可长期演进的框架。
-- 安全与可观测：
-  - 急停为复合动作（终止动作组 → 停位置流 → 发停止帧 → 停夹爪旋转）；
-  - 无反馈保护：电机固件不主动上报，监控角度需持续下发命令流，反馈超时即停发；
-  - EL05 六位故障位图解码（fault=1 = bit16 = 欠压）已接入显示、记录与诊断；
-  - VBUS 遥测改造完成，可捕获压实过程的供电跌落。
-- 工程过程留痕：docs/过程留痕/ 保存 2026-10-17 至 10-21 期间的排障记录与曲线截图，每条结论都对应一次真实故障。
-- 规模与代价意识：早期工程总计约 223 MB / 1876 个文件，其中绝大部分是日志、运行记录与录制回放；真正入库的源码与文档约 3.5 MB / 44 个文件（本仓库沿用同一取舍原则，见 .gitignore）。
+- **框架与过程留痕**：仓库保留了早期「电动夹爪 + EL05 压头」方案的目录骨架、工程手册、2026-10-17~10-21 排障记录与曲线截图；这些是赛前工程底座，不是当前真机执行链路。
+- **双臂硬件底座**：按 USB 序列号固定 `can_arm1` / `can_arm2`，避免历史上 `can1/can2` 漂移导致动错臂；ZLG 盒与 UVC 相机链路已打通。
+- **板端迁移包**：`rdk_x5/deploy.sh`、`migrate.py`、udev 规则、aarch64 灵巧手 SDK 排错与 `LD_LIBRARY_PATH` 处理已沉淀。
+- **动作编排**：当前 13 步流程、两臂工作坐标 `cli/arm/workspace.json`、8 步 TUI 流程 `cli/arm/flow.json`、单步暂停与参数覆盖均已实现。
+- **安全与可观测**：急停失能、串行运动、流程逐步计时、错误码/电流/角度反馈、夹爪实测复核。
 
 ---
 
 ## 8. DDC 现场新增
 
-> **TODO（团队填写）** 这一节是评委会重点看的部分，请如实补充赛前没有、赛场上做出来的东西。建议每小标题 1–3 句：
-
-- **视觉接入**：TODO（模型 / 算法名称、部署位置、推理帧率、识别目标）
-- **双臂 / 多执行协同的现场打通**：TODO（现场新增的机构、通信或控制改动）
-- **端到端作业闭环**：TODO（从识别到套袋完成的完整流程，现场跑通次数与耗时）
-- **现场遇到并解决的问题**：TODO（至少 1 条，配 docs/过程留痕/ 中的记录或截图）
-- **现场演示脚本**：TODO（演示顺序、准备步骤、失败兜底）
+- **视觉接入**：当前未接入识别模型；掌心 UVC 相机已在板端枚举为 `/dev/video*`，13 步流程不调用，避免把未验证的能力写成已完成。
+- **双臂 / 多执行协同的现场打通**：RDK X5 上同时驱动两台 PiPER-X、臂1 夹爪与 DexHand021 S；双 SocketCAN + 厂商 USB 链路并行，流程按「臂1 回零 → 臂2 回零 → 夹爪张开 → 手回零 → 臂2 就位 → 手占位 → 臂1 就位 → 夹紧 → 复位」顺序串行执行。
+- **端到端作业闭环**：13 步流程已实机完整跑通，动作耗时约 45s（不含单步暂停）；实机记录见第 10.2 节。视觉到套袋的全自动闭环尚未打通。
+- **现场遇到并解决的问题**：灵巧手快速回零因压缩 SDK 等待而失败 → 恢复必要时序并加 10° 分步；手指不限速导致超调 → 固定 `hand_speed=150`；夹爪到位等待误判 → 增加实测行程复核；板子上下电后 CAN/服务丢失 → 固化恢复命令；流程难以微调 → 默认单步 + 参数面板。
+- **现场演示脚本**：确认周围空旷 → 恢复 CAN 与服务 → 打开 `console.html` → 两臂使能 → 从起始步单步跑 → 每步用 `n` / `Enter` 放行 → 异常按 `0` 急停 → 结束按 `q` 安全收工。
 
 ---
 
 ## 9. 成员贡献
 
-> **TODO（团队填写）** 每位成员填写一行，姓名与负责模块须与平台提交的队员名单一致。
+> 队员姓名须与平台提交名单一致；以下依据仓库提交记录与模块归属整理，待团队最终核对。
 
 | 成员 | 负责模块 | 具体产出（仓库路径 / 提交记录） |
 | --- | --- | --- |
-| TODO | TODO | TODO |
-| TODO | TODO | TODO |
-| TODO | TODO | TODO |
+| JIM（提交记录） | Web 服务、流程联调、文档 | `web/`、`cli/arm/`、`README.md`、`README.en.md` |
+| 待确认 | 机械臂 / CAN 部署 | `rdk_x5/`、`rdk_x5/USB-CAN绑定说明.md` |
+| 待确认 | 灵巧手 SDK / 现场调试 | `cli/hand/`、`docs/dexhand/` |
 
 ---
 
 ## 10. 测试结果
 
-### 10.1 离线自检（selftest.py）
+### 10.1 离线自检
 
-自检用假驱动替身替换夹爪与电机，因此在没有硬件的机器上也能验证编排核心行为。2026-12-02 在 Windows + Python 3.11.9 环境复跑结果：10 组共 106 项断言全部通过。
+当前真机仓库没有早期框架版的 `selftest.py`；可用的无硬件检查为：
 
-- 动作组定义：9 / 9 通过
-- 安全校验：8 / 8 通过
-- 执行引擎：26 / 26 通过
-- 失败处理：3 / 3 通过
-- 无反馈保护：3 / 3 通过
-- 停止 / 急停：4 / 4 通过
-- HTTP 接口：30 / 30 通过
-- 真实驱动代码路径：8 / 8 通过
-- 遥测采样：4 / 4 通过
-- 手动 0 位：11 / 11 通过
-- **合计：106 / 106 全部通过**
+```bash
+python -m py_compile web/server.py cli/arm/*.py rdk_x5/*.py
+python web/server.py --demo --port 8080
+python cli/arm/piper_console.py --sim --plain --keys '9|~'
+```
+
+- `web/server.py` 与 `web/console.html` 内嵌 JS 均通过语法检查。
+- `/api/health`、`/api/flow/plan`、`/api/flow/status`、`/api/status` 在真机服务上验证通过。
+- 早期框架版 106 项离线断言属于赛前工程记录，保留在 `docs/过程留痕/`，不作为当前代码的自检结果。
 
 ### 10.2 实机测试
 
-> **TODO（团队填写）** 实机数据是可用性最有说服力的部分。截图与曲线可放到 docs/过程留痕/ 或 assets/。
-
-| 指标 | 数值 | 备注 |
+| 指标 | 结果 | 备注 |
 | --- | --- | --- |
-| 单穗套袋节拍 | TODO | 含压实等待 |
-| 套袋成功率 | TODO | 连续 N 穗统计 |
-| 压实力矩稳定性 | TODO | 参考 tools/press_profile.py 曲线 |
-| 连续运行时长 | TODO | 无人工干预 |
+| 三指独立往返测试 | 18 次 ±10° 点动全程 `err=0x00` | 固定手速 150，跟随误差约 1°；f1 停在 10° 是 2° 下限保护 |
+| 13 步流程 | `mode=done`，13/13 步 `ok` | 单步放行执行；最后 4 步也单独复跑通过 |
+| 动作耗时 | 约 45s 全流程 / 9.8s（第 10–13 步） | 只统计动作，不含人工暂停 |
+| 第 4 / 9 / 11 步夹爪 | 通过 | 实测行程复核生效，第 4 步从 9.6s 超时误判降到 0.1s |
+| 两臂通信 | `comm_fault` 全 false | `can_arm1` / `can_arm2` 均 UP、ERROR-ACTIVE |
+| 结束状态 | 两臂回零，灵巧手 `err=0` | 流程收尾会清一次手错误缓存 |
+| 单穗套袋成功率 | 未统计 | 尚未做连续 N 穗稳定性试验 |
+| 视觉闭环 | 未验证 | 当前流程不依赖相机 |
 
 ---
 
 ## 11. 过程留痕索引
 
-docs/过程留痕/ 记录赛前真实的问题定位过程，按时间排列，每篇包含「现象 → 假设 → 验证 → 结论」：
+`docs/过程留痕/` 保留赛前真实排障记录（现象 → 假设 → 验证 → 结论）：
 
 - 2026-10-17 夹爪开合排查
-- 2026-10-18 压实方案与验证
-- 2026-10-18 电机压不下去排查
-- 2026-10-20 分段压实试跑工具
-- 2026-10-20 夹爪掉线导致页面卡死
-- 2026-10-20 批处理启动脚本编码修复
-- 2026-10-20 按压件问题讨论记录
-- 2026-10-20 故障位图与 VBUS 改造记录
-- 2026-10-20 旋转负角度与使能按钮修复
-- 2026-10-20 电机反馈丢失误报
-- 2026-10-20 电机当压头：压不下去与报错帧
+- 2026-10-18 压实方案与验证 / 电机压不下去排查
+- 2026-10-20 分段压实试跑工具、夹爪掉线、批处理编码、故障位图与 VBUS、旋转负角度、反馈丢失误报
 - 2026-10-21 推送到 Gitee 成功路径
 
-配套曲线与截图见 docs/过程留痕/images/（压实曲线对比、欠压抓拍）。厂商手册等有版权的参考资料保留在本地，不入库。
+现场新增记录：
+
+- [`docs/hand_finger1_stall_diagnosis_20261207.md`](docs/hand_finger1_stall_diagnosis_20261207.md)：手指1 堵转与电流诊断
+- [`rdk_x5/README.md`](rdk_x5/README.md)：早期 RDK X5 迁移、aarch64 动态库与 soname 排错
+- [`rdk_x5/USB-CAN绑定说明.md`](rdk_x5/USB-CAN绑定说明.md)：双 CAN 按序列号绑定
+- 本 README 第 8 / 10 节：现场调校结论与实机测试结果
+
+配套曲线与截图见 `docs/过程留痕/images/`；厂商手册等有版权的参考资料不入库。
 
 ---
 
@@ -265,45 +269,59 @@ docs/过程留痕/ 记录赛前真实的问题定位过程，按时间排列，�
 
 ```text
 ddc2026-dual-arm-grape-bagging/
-├── README.md                  # 本文件（比赛项目说明）
+├── README.md                  # 本文件（比赛项目说明 + 真机实现）
+├── README.en.md               # 英文版框架说明
 ├── LICENSE                    # MIT
-├── requirements.txt           # 运行时依赖
-├── .gitignore                 # 排除权重 / 数据 / 日志 / 厂商手册
-├── link/                      # 联动编排核心（源码待上传）
-├── tools/                     # 压实曲线、故障码、前端回归工具（源码待上传）
-├── web/                       # 本地控制台前端（源码待上传）
-├── assets/                    # 演示截图与视频
-└── docs/
-    ├── README.md              # 文档索引
-    ├── gripper-motor-link-manual.md   # 完整工程手册（硬件参数 / 故障码）
-    ├── README.en.md           # 英文摘要
-    └── 过程留痕/               # 赛前排障记录与截图
-        └── images/
+├── requirements.txt           # 运行依赖
+├── .gitignore                 # 排除 SDK / 日志 / 模型 / 凭据
+├── web/
+│   ├── server.py              # HTTP API + 13 步流程 + 单步状态机
+│   ├── console.html           # 极简数字键盘控制台（默认 UI）
+│   └── index.html             # 完整控制面板
+├── cli/
+│   ├── arm/                   # 机械臂真源、workspace.json / flow.json、TUI 控制台
+│   ├── hand/                  # 灵巧手命令行与套袋控制台
+│   └── switch_arm_mode.py
+├── rdk_x5/                    # 板端迁移包、deploy.sh、migrate.py、udev 规则
+├── rdk_ssh.py / rdk_put.py / rdk_sftp.py
+├── sdk/                       # 第三方 SDK（大目录 gitignore，单独部署）
+├── docs/
+│   ├── README.md / README.en.md
+│   ├── gripper-motor-link-manual.md
+│   ├── PiPER-X产品手册.md
+│   ├── dexhand/
+│   ├── 过程留痕/ + images/
+│   └── archive/
+├── link/ tools/ assets/       # 早期框架目录与占位说明
+└── log/ tmp/                  # 运行产物（忽略）
 ```
 
 ---
 
 ## 13. 已知限制与后续计划
 
-- 限制：夹爪与电机通信依赖两个外部厂商工程（见 5.2），仓库本身不保证「克隆即可跑硬件」。
-- 限制：控制台为本地 HTTP 轮询实现，未做鉴权与多机部署。
-- 计划：视觉决策端与执行端闭环打通、动作组现场固化、多穗连续作业稳定性验证。
+- 视觉识别与农艺决策尚未接入；当前 13 步是固定点位流程，不是全自动视觉闭环。
+- `sdk/dexrobot/` 等大体积第三方目录不入库，克隆仓库后不能「直接跑硬件」，需按 `rdk_x5/README.md` 单独部署 SDK。
+- 服务端为单会话串行指令；多开页面会互相打断连续点动，未做鉴权以外的多机并发控制。
+- 板子重新上下电后 CAN 与 Web 服务不会自动恢复，需执行第 6.1 节命令。
+- `rdk_x5/migrate.py --check` 当前机械臂侧 4 条规则通过，但 `cli/hand/control_fingers.py` 已改动导致 hand 侧规则失配；Web 控制台不依赖该生成器，重新生成迁移版前需同步规则。
+- 后续计划：接入视觉定位、连续多穗稳定性验证、板端服务开机自启、流程参数持久化。
 
 ---
 
 ## 14. License
 
-MIT License，详见 LICENSE。厂商工程、模型权重与有版权的参考资料不在本仓库授权范围内。
+MIT License，详见 [`LICENSE`](LICENSE)。厂商 SDK、模型权重与有版权的参考资料不在本仓库授权范围内。
 
 ---
 
 ## 15. 提交前自检清单
 
-- [ ] 仓库为 Public，README 位于仓库根目录
-- [ ] 第 8 节「现场新增」、第 9 节「成员贡献」、第 10.2 节「实机测试」已补齐
-- [ ] 全部外链（含 GitHub 仓库链接）可正常访问
-- [ ] 附件不超过 8 个，每次只上传 1 个文件
-- [ ] .gitignore 已排除模型权重、数据集与大文件
-- [ ] 全仓库检查无 API_KEY / token / password 等敏感信息
-- [ ] 内部仓库地址（如同事的 Gitee 私有仓库链接）已移除
-- [ ] 首次正式提交成功后队员名单永久锁定，提交前最后核对名单
+- [x] 仓库为 Public，README 位于仓库根目录
+- [x] 第 8 节「现场新增」、第 10.2 节「实机测试」已按真机结果补齐
+- [ ] 第 9 节「成员贡献」按平台提交名单最终核对
+- [x] 硬件链路、运行命令、API 与目录结构按当前代码更新
+- [x] 敏感信息检查：密码只以 `<密码>` / `RDK_PWD` 占位，未写入仓库
+- [x] `.gitignore` 已排除厂商 SDK、日志、模型权重、凭据与工作区数据
+- [x] GitHub 仓库链接与相对文档链接已检查
+- [ ] 附件与队员名单在首次正式提交前最后核对
