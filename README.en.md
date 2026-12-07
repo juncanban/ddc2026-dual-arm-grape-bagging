@@ -6,6 +6,25 @@ DDC2026 hackathon project: a dual-arm cooperative grape-bagging robot running on
 
 The primary control path is a laptop browser running `web/console.html`, which talks to the Python HTTP bridge `web/server.py` on the RDK X5. The bridge drives the arms through `piper_sdk` / SocketCAN and the hand through the vendor USB SDK. A 13-step bagging flow runs in **single-step debug mode by default**: it pauses before every step so the operator can jog, edit targets and then release the step.
 
+## Vision and Potential (Original Concept)
+
+The original poster framed the project as `robofarmer` / **Embodied AI in the Orchard** / **AI Within Reach for Every Grower**. Its motivation: `10M+ bags a year, all by hand; Hardest part: the gripper.` Three visual scales were identified: `CLOSE-UP`, `WIDE VIEW`, `TARGET`. Two end-effector routes were proposed:
+
+| Poster route | Action semantics | Current hardware base |
+| --- | --- | --- |
+| AgileX Arm + Gripper | `grip → bag → release` | Arm 1 gripper, controlled in flow steps 4 / 9 / 11 |
+| AgileX + 3-Finger Hand | `pinch → align → bag` | DexHand021 S, controlled in steps 5 / 7 / 11 |
+
+The poster's **VTA Tech Route** is the long-term target, not a completed feature list:
+
+| VTA stage | Poster definition | Headroom in this repository |
+| --- | --- | --- |
+| **01 ONE-SHOT** | One demo → full motion replay | Single-step flow, runtime-editable `FLOW_PARAMS` / `FLOW_TARGETS`, per-step timing |
+| **02 V+T SPLIT** | Vision learns task; touch executes | UVC camera path, gripper `effort`, hand `cur` / `err`, status snapshots |
+| **03 RL SAMPLE** | Auto-tune on every RL sample | `FlowState.snapshot()` records per-step `result / cost / detail` |
+
+Because of hackathon time constraints, this repository first delivers a runnable execution and orchestration base: dual arms, gripper, three-finger hand, a Web console, and a 13-step flow. The architecture deliberately leaves headroom for demonstration recording, vision/touch models and RL sample collection without rewriting the safety layer. See **Architecture Headroom** below and the Outlook section for staged plans.
+
 ## Software Architecture
 
 ```text
@@ -28,6 +47,22 @@ Key modules:
 - `rdk_x5/`: board migration package, `deploy.sh`, udev rules and Linux scripts.
 - `sdk/`: third-party SDKs; large directories are gitignored and must be deployed separately.
 - `docs/`: product manual, local images and hand SDK notes.
+
+## Architecture Headroom
+
+The current system is an execution base, not the final embodied-AI system. These boundaries are intentionally loose so the VTA route can be added later without replacing the safety mechanisms:
+
+| Extension point | Current implementation | Future evolution |
+| --- | --- | --- |
+| Flow definition | `FLOW_TITLES` + `flow_step(idx)` table | Data-driven Action Graph / `trajectory.json`, with perception, touch, wait and retry nodes |
+| Policy injection | `/api/flow/param`, `/api/flow/target`, in-memory `FLOW_PARAMS` / `FLOW_TARGETS` | Vision or RL policies output joint targets, gripper travel, hand speed and step size |
+| Observation / samples | `/api/status` (joint angles, enable flags, gripper effort, hand current/errors); per-step `result / cost / detail` | Add image frames, tactile frames, reward and `(state, action, next_state)` tuples |
+| Device abstraction | `arm1` / `arm2` / `hand` keys, SDK calls isolated in `web/server.py` and `cli/` | Add cameras, force/tactile sensors, a third end-effector or a mobile base |
+| Service boundary | Browser depends only on HTTP JSON + `X-Auth-Token`, never on vendor SDK types | Vision, tactile and policy services run as separate processes |
+| Human-in-the-loop | Default single-step pause, `n` / `Enter` release, jog and tune while paused | Use as a one-shot demonstration recorder and trajectory replayer |
+| Non-negotiable safety | Global motion lock, emergency stop, fixed CAN names, gripper travel recheck, hand speed/step limits | Every scripted, vision-driven or RL-driven action must still pass these checks |
+
+New capabilities should therefore appear as **new observation inputs and new parameter/trajectory outputs**, not as vision models or RL training code embedded inside `flow_step()`.
 
 ## Installation
 
@@ -88,6 +123,31 @@ python -m py_compile web/server.py cli/arm/*.py rdk_x5/*.py
 ```
 
 See [`README.md`](README.md) for the full Chinese documentation, API table, safety notes and deployment details.
+
+## Outlook and Potential
+
+### Staged VTA roadmap
+
+1. **ONE-SHOT**: record one human-corrected demonstration (joint targets, gripper travel, hand angles, speed, step size and per-step timing) into `trajectory.json`, then replay it with the existing flow engine. The single-step console and per-step logs are already the scaffold; a recorder and trajectory format are still needed.
+2. **V+T SPLIT**: a vision service consumes `CLOSE-UP / WIDE VIEW / TARGET` views and outputs target poses; tactile signals (gripper effort, hand current/error, in-position error) drive local correction. The camera path and feedback fields exist, but no model is connected.
+3. **RL SAMPLE**: turn each `FlowState` line into `(state, action, reward, next_state)` and auto-tune `FLOW_PARAMS`, `hand_speed`, `hand_max_step` and the two arm work poses. `result / cost / detail` is already recorded; reward and auto-tuning are not.
+
+### Why it matters
+
+- The problem is real and measurable: millions of bags per year, manual labor, and the gripper is the hard part.
+- Both poster end-effector routes already have a hardware base: gripper for holding/releasing, three-finger hand for pinching/aligning/bagging.
+- The safety and debugging layer is reusable: global motion lock, emergency stop, fixed CAN naming, single-step pause and runtime parameter editing.
+- A data flywheel is possible: per-step angles, travel, current, error codes and timing can become demonstration and RL samples once vision/touch are attached.
+- Low-cost edge deployment: RDK X5 handles deterministic execution; vision and learning can live in sidecar processes or an upper-level computer.
+- Productization: the poster points to `www.wisseed.cn` and the `Hfseed` mini program. A hero visual (`HERO VISUAL 488 × 325 · PLACEHOLDER`), demo video, close-up/wide/target imagery and telemetry panels can be attached to the same flow state later.
+
+### Near-term milestones
+
+1. Record and replay one demonstration trajectory.
+2. Add one visual detector that outputs arm work poses while keeping human confirmation and emergency stop.
+3. Persist structured per-step telemetry with rewards and failure labels.
+4. Run continuous multi-bunch trials and report cycle time, success rate and intervention count.
+5. Add the hero visual, demo video and service auto-start for a demonstrable product prototype.
 
 ## Contribution
 
